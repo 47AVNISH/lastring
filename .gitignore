@@ -23,8 +23,7 @@ tools/compile-check/bin/
 tools/compile-check/obj/
 
 # Local build/smoke artifacts
-build_player.log
-build_check.log
+build_*.log
 screenshot_*.png
 smoke_*.png
 *.apk
