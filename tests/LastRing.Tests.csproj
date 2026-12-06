@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>LastRing.Tests</AssemblyName>
+    <RootNamespace>LastRing.Tests</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Compile the engine-agnostic game core straight from the Unity project. -->
+    <Compile Include="..\Assets\Scripts\Core\*.cs" />
+    <Compile Include="Program.cs" Exclude="obj\**;bin\**" />
+  </ItemGroup>
+
+</Project>

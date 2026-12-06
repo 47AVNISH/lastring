@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Compile-check only: builds every script under Assets/ against the REAL
+       Unity reference assemblies of the installed editor, so API mismatches
+       surface without needing a Unity license. Not part of the game build.
+
+       CAVEAT: these are the EDITOR assemblies. Mobile-only APIs (e.g.
+       Handheld.Vibrate) exist here but are stripped from desktop PLAYER
+       variations — guard them with #if UNITY_ANDROID || UNITY_IOS or this
+       check stays green while the player build fails with CS0103. -->
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <LangVersion>9.0</LangVersion>
+    <AssemblyName>LastRing.CompileCheck</AssemblyName>
+    <RootNamespace>LastRing</RootNamespace>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <NoWarn>CS0649;CS0414;CS0169;CS1591;MSB3277;MSB3245</NoWarn>
+    <UnityManaged>C:\Program Files\Unity\Hub\Editor\6000.3.10f1\Editor\Data\Managed</UnityManaged>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\Assets\Scripts\**\*.cs" />
+    <Compile Include="..\..\Assets\Editor\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The UnityEngine folder ships BOTH engine and editor modules. -->
+    <Reference Include="$(UnityManaged)\UnityEngine\*.dll" />
+  </ItemGroup>
+
+</Project>

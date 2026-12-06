@@ -1,0 +1,1191 @@
+using System.Collections.Generic;
+using UnityEngine;
+using LastRing.Core;
+using LastRing.Unity.Net;
+
+namespace LastRing.Unity
+{
+    /// <summary>Every pixel of UI, drawn with IMGUI so the whole game needs no
+    /// scene files or canvas prefabs. Includes menus, the combat HUD, touch
+    /// controls and the minimap.</summary>
+    public sealed class HUD : MonoBehaviour
+    {
+        private GameManager _gm;
+
+        // styles (created lazily inside OnGUI)
+        private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _center;
+        private Texture2D _white, _circle;
+
+        // minimap
+        private Texture2D _mapTex;
+        private Color32[] _mapBase;
+        private const int MapRes = 160;
+        private float _mapNextUpdate;
+
+        private void Awake()
+        {
+            _gm = GetComponent<GameManager>();
+            if (_gm == null) _gm = GameManager.I;
+        }
+
+        /* ================= entry ================= */
+
+        private void OnGUI()
+        {
+            if (_gm == null) _gm = GameManager.I;
+            if (_gm == null) return;
+
+            EnsureTextures();
+            BuildStylesIfNeeded();
+
+            var oldMatrix = GUI.matrix;
+            // Translate to the top-left of the safe area (identity on
+            // desktop / no-notch screens) so edge UI clears phone notches.
+            GUI.matrix = Matrix4x4.TRS(
+                new Vector3(HudLayout.SafeOriginPx.x, HudLayout.SafeOriginPx.y, 0f),
+                Quaternion.identity,
+                new Vector3(HudLayout.Scale, HudLayout.Scale, 1f));
+
+            try
+            {
+                float w = HudLayout.W, h = HudLayout.H;
+
+                if (_gm.Mode == AppMode.Menu)
+                {
+                    DrawMenu(w, h);
+                }
+                else
+                {
+                    DrawWorldLabels();
+                    DrawCombatHud(w, h);
+                    if (InputManager.TouchMode && _gm.Local != null) DrawTouchControls(w, h);
+
+                    if (_gm.Local == null) DrawConnecting(w, h);
+                    else if (_gm.State == GameState.Lobby && _gm.Mode == AppMode.Host) DrawHostLobby(w, h);
+                    else if (_gm.State == GameState.Lobby) DrawClientLobby(w, h);
+
+                    if (_gm.Paused) DrawPause(w, h);
+                }
+            }
+            finally
+            {
+                GUI.matrix = oldMatrix;
+            }
+        }
+
+        /* ================= main menu ================= */
+
+        private void DrawMenu(float w, float h)
+        {
+            Dim(0.55f);
+
+            GUI.Label(new Rect(0, h * 0.10f, w, 90), Rules.GameName, _title);
+            if (_gm.Status.Length > 0)
+                GUI.Label(new Rect(0, h * 0.10f + 88, w, 30), _gm.Status,
+                    _gm.Status.StartsWith("Join failed") || _gm.Status.StartsWith("Disconnected")
+                        ? BadLabel() : _center);
+
+            float cx = w * 0.5f;
+            float bw = 380f, bh = 58f;
+
+            // Name
+            GUI.Label(new Rect(cx - bw * 0.5f, h * 0.30f, 110, bh), "NAME", _label);
+            _gm.PlayerName = GUI.TextField(new Rect(cx - bw * 0.5f + 115, h * 0.30f + 6, bw - 115, 42),
+                _gm.PlayerName ?? "", 16);
+
+            // Host
+            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70, bw, bh), "HOST GAME", _btnBig))
+                _gm.HostGame();
+
+            // Solo practice (no rivals, match never ends)
+            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + bh + 8f, bw, bh),
+                "SOLO PRACTICE", _btnBig))
+                _gm.HostGame(solo: true);
+
+            // Discovered rooms
+            var rooms = Discovery.RecentRooms();
+            float ry = h * 0.30f + 70f + (bh + 8f) * 2f + 14f;
+            if (rooms.Count > 0)
+            {
+                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 26), "GAMES ON THIS WIFI", _small);
+                ry += 28f;
+                foreach (var room in rooms)
+                {
+                    string text = $"{room.HostName}   {room.Address}   ({room.Players}/{room.MaxPlayers})";
+                    if (Button(new Rect(cx - bw * 0.5f, ry, bw, bh), text, _btn))
+                        _gm.JoinGame(room.Address);
+                    ry += bh + 8f;
+                }
+            }
+            else
+            {
+                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 26),
+                    "No games found yet — or join by IP:", _small);
+                ry += 28f;
+            }
+
+            // Manual join
+            _gm.ManualIp = GUI.TextField(new Rect(cx - bw * 0.5f, ry, bw - 130, 42),
+                _gm.ManualIp ?? "", 32);
+            if (Button(new Rect(cx - bw * 0.5f + bw - 122, ry, 122, 42), "JOIN", _btn))
+            {
+                if (!string.IsNullOrWhiteSpace(_gm.ManualIp))
+                    _gm.JoinGame(_gm.ManualIp.Trim());
+            }
+
+            GUI.Label(new Rect(0, h - 64f, w, 26),
+                "All players must be on the same WiFi. No internet needed.", _center);
+            GUI.Label(new Rect(0, h - 36f, w, 26),
+                "Move: WASD / left stick     Look: mouse / right side drag     G: grenade · H: medkit", _small);
+        }
+
+        /* ================= connecting / lobbies ================= */
+
+        private void DrawConnecting(float w, float h)
+        {
+            Dim(0.4f);
+            GUI.Label(new Rect(0, h * 0.40f, w, 50),
+                string.IsNullOrEmpty(_gm.Status) ? "Connecting..." : _gm.Status, _h1);
+            if (Button(new Rect(w * 0.5f - 110, h * 0.40f + 70, 220, 52), "CANCEL", _btn))
+                _gm.BackToMenu();
+        }
+
+        private void DrawHostLobby(float w, float h)
+        {
+            Dim(0.35f);
+            float bw = 420f;
+            float cx = w * 0.5f;
+
+            GUI.Label(new Rect(0, h * 0.08f, w, 54),
+                "HOSTING — players join via " + _gm.HostIp, _h1);
+
+            DrawRoster(cx - bw * 0.5f, h * 0.20f, bw);
+            DrawClassPicker(cx - bw * 0.5f, h * 0.47f, bw);
+
+            bool can = _gm.Sim != null && _gm.Sim.CanStart;
+            GUI.enabled = can;
+            if (Button(new Rect(cx - 170, h * 0.68f, 340, 64),
+                can ? "START MATCH" : "NEEDS 1 PLAYER PER TEAM", _btnBig))
+                _gm.StartMatchAsHost();
+            GUI.enabled = true;
+
+            if (Button(new Rect(cx - 110, h * 0.68f + 76, 220, 48), "STOP HOSTING", _btn))
+                _gm.BackToMenu();
+        }
+
+        private void DrawClientLobby(float w, float h)
+        {
+            Dim(0.35f);
+            float bw = 420f;
+            float cx = w * 0.5f;
+
+            GUI.Label(new Rect(0, h * 0.12f, w, 54),
+                _gm.State == GameState.Lobby ? "WAITING FOR HOST..." : "", _h1);
+            DrawRoster(cx - bw * 0.5f, h * 0.24f, bw);
+            DrawClassPicker(cx - bw * 0.5f, h * 0.50f, bw);
+
+            if (Button(new Rect(cx - 110, h * 0.70f, 220, 52), "LEAVE", _btn))
+                _gm.BackToMenu();
+        }
+
+        private void DrawRoster(float x, float y, float width)
+        {
+            float colW = width * 0.5f - 6f;
+            DrawTeamColumn(x, y, colW, Team.Alpha);
+            DrawTeamColumn(x + colW + 12f, y, colW, Team.Bravo);
+        }
+
+        /// <summary>Lobby class picker: four class buttons (selected one
+        /// gets a cyan border) plus the chosen ability's detail line.</summary>
+        private void DrawClassPicker(float x, float y, float width)
+        {
+            var local = _gm.Local;
+            if (local == null) return;
+            int cur = Mathf.Min(local.DisplayClass, Rules.ClassCount - 1);
+
+            var head = new GUIStyle(_small);
+            head.fontSize = 16;
+            head.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
+            GUI.Label(new Rect(x, y, width, 20), "PICK CLASS", head);
+
+            var clsBtn = new GUIStyle(_btn);
+            clsBtn.fontSize = 16;
+            float gap = 6f;
+            float bw = (width - gap * (Rules.ClassCount - 1)) / Rules.ClassCount;
+            for (int i = 0; i < Rules.ClassCount; i++)
+            {
+                var r = new Rect(x + i * (bw + gap), y + 24f, bw, 46f);
+                if (Button(r, Rules.Classes[i].Name, clsBtn))
+                    _gm.PickClass(i);
+                if (i == cur) // selection border, drawn over the edges only
+                {
+                    var c = new Color(0.3f, 0.95f, 0.85f);
+                    DrawRect(new Rect(r.x, r.y, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.y + r.height - 3f, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.y, 3f, r.height), c);
+                    DrawRect(new Rect(r.x + r.width - 3f, r.y, 3f, r.height), c);
+                }
+            }
+
+            var sel = Rules.Classes[cur];
+            var desc = new GUIStyle(_small);
+            desc.fontSize = 15;
+            desc.normal.textColor = new Color(1f, 1f, 1f, 0.85f);
+            GUI.Label(new Rect(x, y + 76f, width, 22),
+                sel.Ability + " — " + sel.Desc
+                + "   (" + (int)sel.Cooldown + "s CD)", desc);
+        }
+
+        private void DrawTeamColumn(float x, float y, float width, Team team)
+        {
+            var head = new GUIStyle(_h1);
+            head.fontSize = 26;
+            head.normal.textColor = team == Team.Alpha
+                ? new Color(0.45f, 0.7f, 1f) : new Color(1f, 0.55f, 0.5f);
+            GUI.Label(new Rect(x, y, width, 32),
+                team == Team.Alpha ? "ALPHA" : "BRAVO", head);
+
+            float rowY = y + 36f;
+            if (_gm.Mode == AppMode.Host && _gm.Sim != null)
+            {
+                foreach (var p in _gm.Sim.Players)
+                {
+                    if (p.Team != team) continue;
+                    string you = p.Id == _gm.MyId ? "  (you)" : "";
+                    string tag = "  [" + Rules.Classes[
+                        Mathf.Min(p.ClassId, Rules.ClassCount - 1)].Short + "]";
+                    GUI.Label(new Rect(x, rowY, width, 30), p.Name + you + tag, _label);
+                    rowY += 32f;
+                }
+            }
+            else
+            {
+                if (_gm.Local != null && _gm.Local.Team == team)
+                {
+                    string myTag = "  [" + Rules.Classes[
+                        Mathf.Min(_gm.Local.DisplayClass, Rules.ClassCount - 1)].Short + "]";
+                    GUI.Label(new Rect(x, rowY, width, 30),
+                        _gm.PlayerName + "  (you)" + myTag, _label);
+                    rowY += 32f;
+                }
+                foreach (var v in _gm.Remotes.Values)
+                {
+                    if (v.Team != team) continue;
+                    string tag = "  [" + Rules.Classes[
+                        Mathf.Min(v.ClassId, Rules.ClassCount - 1)].Short + "]";
+                    GUI.Label(new Rect(x, rowY, width, 30), v.PlayerName + tag, _label);
+                    rowY += 32f;
+                }
+            }
+
+            // fillers so both columns look balanced
+            int size = _gm.Mode == AppMode.Host && _gm.Sim != null
+                ? CountTeam(_gm.Sim, team)
+                : CountRemotes(team);
+            for (int i = size; i < Rules.TeamSize; i++)
+            {
+                var dim = new GUIStyle(_small);
+                dim.normal.textColor = new Color(1f, 1f, 1f, 0.25f);
+                GUI.Label(new Rect(x, rowY, width, 30), "— open —", dim);
+                rowY += 32f;
+            }
+        }
+
+        private static int CountTeam(MatchSim sim, Team t)
+        {
+            int n = 0;
+            foreach (var p in sim.Players) if (p.Team == t) n++;
+            return n;
+        }
+
+        private int CountRemotes(Team t)
+        {
+            int n = 0;
+            if (_gm.Local != null && _gm.Local.Team == t) n++;
+            foreach (var v in _gm.Remotes.Values) if (v.Team == t) n++;
+            return n;
+        }
+
+        private void DrawPause(float w, float h)
+        {
+            Dim(0.6f);
+            GUI.Label(new Rect(0, h * 0.30f, w, 60), "PAUSED", _title);
+            if (Button(new Rect(w * 0.5f - 160, h * 0.48f, 320, 60), "RESUME", _btnBig))
+                _gm.Paused = false;
+            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 76, 320, 60), "LEAVE GAME", _btn))
+                _gm.BackToMenu();
+        }
+
+        /* ================= combat HUD ================= */
+
+        private void DrawCombatHud(float w, float h)
+        {
+            var local = _gm.Local;
+            if (local == null) return;
+
+            // Damage flash + hitmarker (full screen)
+            if (_gm.DamageFlash > 0f)
+                DrawRect(new Rect(0, 0, w, h), new Color(0.85f, 0.1f, 0.1f,
+                    Mathf.Clamp01(_gm.DamageFlash) * 0.32f));
+
+            // Crosshair
+            if (local.Alive && !local.DisplayDowned && _gm.State == GameState.Playing)
+            {
+                float cx = w * 0.5f, cy = h * 0.5f;
+                DrawRect(new Rect(cx - 1.5f, cy - 12f, 3f, 8f), Color.white);
+                DrawRect(new Rect(cx - 1.5f, cy + 4f, 3f, 8f), Color.white);
+                DrawRect(new Rect(cx - 12f, cy - 1.5f, 8f, 3f), Color.white);
+                DrawRect(new Rect(cx + 4f, cy - 1.5f, 8f, 3f), Color.white);
+
+                if (_gm.Hitmarker > 0f)
+                {
+                    var c = new Color(1f, 0.25f, 0.2f, Mathf.Clamp01(_gm.Hitmarker * 6f));
+                    DrawRect(new Rect(cx - 14, cy - 14, 8, 3), c);
+                    DrawRect(new Rect(cx - 14, cy - 14, 3, 8), c);
+                    DrawRect(new Rect(cx + 6, cy - 14, 8, 3), c);
+                    DrawRect(new Rect(cx + 11, cy - 14, 3, 8), c);
+                    DrawRect(new Rect(cx - 14, cy + 11, 8, 3), c);
+                    DrawRect(new Rect(cx - 14, cy + 6, 3, 8), c);
+                    DrawRect(new Rect(cx + 6, cy + 11, 8, 3), c);
+                    DrawRect(new Rect(cx + 11, cy + 6, 3, 8), c);
+                }
+            }
+
+            // Bottom-left: health
+            float hp = Mathf.Max(0f, local.DisplayHp);
+            float hpFrac = hp / Rules.PlayerMaxHp;
+            var hpRect = new Rect(24, h - 66, 300, 30);
+            DrawRect(hpRect, new Color(0, 0, 0, 0.55f));
+            var hpCol = Color.Lerp(new Color(0.95f, 0.25f, 0.2f), new Color(0.3f, 0.9f, 0.35f), hpFrac);
+            DrawRect(new Rect(hpRect.x + 2, hpRect.y + 2, (hpRect.width - 4) * hpFrac, hpRect.height - 4), hpCol);
+            GUI.Label(new Rect(hpRect.x + 8, hpRect.y - 2, 120, 34), Mathf.CeilToInt(hp).ToString(), _h1);
+
+            // Armor (vest durability) above the weapon slots
+            int armorLvl = local.DisplayArmorLevel;
+            if (armorLvl > 0)
+            {
+                float maxA = Rules.ArmorMaxHp[armorLvl];
+                float aFrac = maxA > 0f ? Mathf.Clamp01(local.DisplayArmorHp / maxA) : 0f;
+                var vr = new Rect(24, h - 134, 300, 15);
+                DrawRect(vr, new Color(0, 0, 0, 0.55f));
+                DrawRect(new Rect(vr.x + 1, vr.y + 1, (vr.width - 2) * aFrac, vr.height - 2),
+                    new Color(0.3f, 0.8f, 0.95f));
+                var vs = new GUIStyle(_small);
+                vs.fontSize = 13;
+                vs.alignment = TextAnchor.MiddleLeft;
+                vs.normal.textColor = Color.white;
+                string helmet = local.DisplayHelmet > 0 ? $" · HELMET L{local.DisplayHelmet}" : "";
+                GUI.Label(new Rect(vr.x + 6, vr.y - 3, 280, 20), $"VEST L{armorLvl}{helmet}", vs);
+            }
+
+            // weapon slots
+            DrawWeaponSlots(new Rect(24, h - 108, 300, 34), local);
+
+            // Bottom-right: ammo
+            if (local.Alive && !local.DisplayDowned)
+            {
+                string ammo = local.IsReloading ? "RELOADING" :
+                    $"{local.DisplayAmmo} / {local.DisplayReserve}";
+                var ar = new Rect(w - 250, h - 78, 226, 52);
+                DrawRect(ar, new Color(0, 0, 0, 0.5f));
+                var amStyle = new GUIStyle(_h1);
+                amStyle.fontSize = local.IsReloading ? 26 : 38;
+                amStyle.alignment = TextAnchor.MiddleCenter;
+                if (local.IsReloading)
+                {
+                    float frac = 1f - Mathf.Clamp01(
+                        (ModeReloadLeft(local)) / Mathf.Max(0.01f,
+                        local.DisplayGun.ReloadTime));
+                    GUI.Label(ar, ammo, amStyle);
+                    DrawRect(new Rect(ar.x + 6, ar.y + ar.height - 8, (ar.width - 12) * frac, 4),
+                        new Color(1f, 0.85f, 0.3f));
+                }
+                else GUI.Label(ar, ammo, amStyle);
+
+                // Utility row: grenades / medkits / credits
+                var ur = new Rect(w - 250, h - 146, 226, 28);
+                DrawRect(ur, new Color(0, 0, 0, 0.5f));
+                DrawUtilityCell(ur.x + 4, ur.y + 4, 70, 20,
+                    "G " + local.DisplayGrenades,
+                    local.DisplayGrenades > 0 ? new Color(0.5f, 0.95f, 0.45f)
+                                              : new Color(1f, 1f, 1f, 0.35f));
+                DrawUtilityCell(ur.x + 78, ur.y + 4, 70, 20,
+                    "M " + local.DisplayMedkits,
+                    local.DisplayMedkits > 0 ? new Color(1f, 0.5f, 0.55f)
+                                             : new Color(1f, 1f, 1f, 0.35f));
+                DrawUtilityCell(ur.x + 152, ur.y + 4, 70, 20,
+                    "$" + local.DisplayCredits, new Color(1f, 0.85f, 0.3f));
+
+                // Class ability chip: ability name + READY / countdown / ACTIVE
+                var abr = new Rect(w - 250, h - 208, 226, 26);
+                DrawRect(abr, new Color(0, 0, 0, 0.5f));
+                var abs = new GUIStyle(_small);
+                abs.fontSize = 15;
+                abs.alignment = TextAnchor.MiddleLeft;
+                float abCd = local.DisplayAbilityCd;
+                float abT = local.DisplayAbilityT;
+                var clsDef = Rules.Classes[
+                    Mathf.Min(local.DisplayClass, Rules.ClassCount - 1)];
+                string abState = abT > 0f ? "ACTIVE " + abT.ToString("0.0") + "s"
+                    : abCd > 0f ? Mathf.CeilToInt(abCd) + "s"
+                    : "READY [C]";
+                abs.normal.textColor = abT > 0f ? new Color(1f, 0.75f, 0.25f)
+                    : abCd > 0f ? new Color(1f, 1f, 1f, 0.4f)
+                    : new Color(0.3f, 0.95f, 0.95f);
+                GUI.Label(new Rect(abr.x + 8, abr.y + 2, abr.width - 16, abr.height - 4),
+                    clsDef.Ability + "   " + abState, abs);
+
+                // Medkit channel progress
+                float healLeft = local.DisplayMedkitLeft;
+                if (healLeft > 0f)
+                {
+                    float hFrac = 1f - Mathf.Clamp01(healLeft / Rules.MedkitChannel);
+                    var cr = new Rect(w - 250, h - 166, 226, 14);
+                    DrawRect(cr, new Color(0, 0, 0, 0.55f));
+                    DrawRect(new Rect(cr.x + 2, cr.y + 2, (cr.width - 4) * hFrac, cr.height - 4),
+                        new Color(0.4f, 0.95f, 0.5f));
+                    var hs = new GUIStyle(_small);
+                    hs.fontSize = 12;
+                    hs.normal.textColor = Color.white;
+                    GUI.Label(new Rect(cr.x + 6, cr.y - 2, 214, 18), "HEALING", hs);
+                }
+            }
+
+            // Top-center: alive counts + timer
+            GetAlive(out int aAlive, out int bAlive, out int aTotal, out int bTotal);
+            var topRect = new Rect(w * 0.5f - 190, 12, 380, 44);
+            DrawRect(topRect, new Color(0, 0, 0, 0.45f));
+            var al = new GUIStyle(_label); al.fontSize = 26; al.alignment = TextAnchor.MiddleLeft;
+            al.normal.textColor = new Color(0.45f, 0.7f, 1f);
+            var bl = new GUIStyle(al); bl.alignment = TextAnchor.MiddleRight;
+            bl.normal.textColor = new Color(1f, 0.55f, 0.5f);
+            if (_gm.Sim != null && _gm.Sim.Solo)
+            {
+                var sl = new GUIStyle(al);
+                sl.normal.textColor = new Color(1f, 0.85f, 0.4f);
+                GUI.Label(new Rect(topRect.x + 12, topRect.y, 220, 44), "SOLO PRACTICE", sl);
+            }
+            else
+            {
+                GUI.Label(new Rect(topRect.x + 12, topRect.y, 150, 44), $"ALPHA {aAlive}/{aTotal}", al);
+                GUI.Label(new Rect(topRect.x + topRect.width - 162, topRect.y, 150, 44),
+                    $"{bTotal}/{bAlive} BRAVO", bl);
+            }
+            var ml = new GUIStyle(al); ml.alignment = TextAnchor.MiddleCenter;
+            ml.normal.textColor = Color.white;
+            int secs = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
+            // Solo: the mode label owns the left two-thirds — park the timer
+            // at the right end so they don't collide.
+            float timerX = _gm.Sim != null && _gm.Sim.Solo
+                ? topRect.x + topRect.width - 92
+                : topRect.x + 150;
+            GUI.Label(new Rect(timerX, topRect.y, 80, 44),
+                $"{secs / 60}:{secs % 60:00}", ml);
+
+            // Zone status (top-right, under the pause button area)
+            DrawZoneStatus(w);
+
+            // Kill feed (right side)
+            float ky = 108f;
+            for (int i = _gm.KillFeed.Count - 1; i >= 0; i--)
+            {
+                var line = new GUIStyle(_small);
+                line.alignment = TextAnchor.MiddleRight;
+                line.fontSize = 20;
+                float age = Time.time - _gm.KillFeed[i].Key;
+                line.normal.textColor = new Color(1f, 1f, 1f, Mathf.Clamp01(6f - age));
+                GUI.Label(new Rect(w - 420, ky, 400, 26), _gm.KillFeed[i].Value, line);
+                ky += 28f;
+            }
+
+            // Minimap (top-left)
+            DrawMinimap(new Rect(16, 16, 168, 168));
+
+            // Buy-station menu (left column, under the minimap)
+            DrawBuyMenu();
+
+            // Countdown
+            if (_gm.State == GameState.Countdown)
+            {
+                int s = _gm.CountdownSec >= 1
+                    ? _gm.CountdownSec
+                    : Mathf.Max(1, Mathf.CeilToInt(_gm.StateTimer));
+                var cd = new GUIStyle(_title);
+                cd.fontSize = 160;
+                GUI.Label(new Rect(0, h * 0.25f, w, 200), s.ToString(), cd);
+            }
+
+            // Death overlay
+            if (!local.Alive && _gm.State == GameState.Playing)
+            {
+                Dim(0.45f);
+                GUI.Label(new Rect(0, h * 0.32f, w, 70), "ELIMINATED", _title);
+                if (local.RespawnSec >= 0)
+                    GUI.Label(new Rect(0, h * 0.32f + 80, w, 46),
+                        "respawning in " + local.RespawnSec, _h1);
+            }
+
+            // DBNO overlay — downed but alive, bleeding out.
+            if (local.Alive && local.DisplayDowned && _gm.State == GameState.Playing)
+            {
+                Dim(0.40f);
+                GUI.Label(new Rect(0, h * 0.30f, w, 70), "YOU ARE DOWN", _title);
+
+                float bleed = local.DisplayBleedLeft;
+                float bFrac = Mathf.Clamp01(bleed / Rules.KnockBleedSec);
+                var bb = new Rect(w * 0.5f - 160, h * 0.30f + 84, 320, 18);
+                DrawRect(bb, new Color(0, 0, 0, 0.6f));
+                DrawRect(new Rect(bb.x + 2, bb.y + 2, (bb.width - 2) * bFrac, bb.height - 4),
+                    Color.Lerp(new Color(0.9f, 0.2f, 0.15f), new Color(1f, 0.8f, 0.3f), bFrac));
+
+                var ds = new GUIStyle(_h1);
+                ds.fontSize = 24;
+                ds.alignment = TextAnchor.MiddleCenter;
+                GUI.Label(new Rect(0, h * 0.30f + 106, w, 40),
+                    $"bleeding out in {Mathf.CeilToInt(bleed)}s", ds);
+
+                int pct = local.DisplayRevivePctOnMe;
+                if (pct > 0)
+                {
+                    var rb = new Rect(w * 0.5f - 160, h * 0.30f + 152, 320, 16);
+                    DrawRect(rb, new Color(0, 0, 0, 0.6f));
+                    DrawRect(new Rect(rb.x + 2, rb.y + 2, (rb.width - 2) * pct / 100f,
+                        rb.height - 4), new Color(0.35f, 0.95f, 0.5f));
+                    var rs = new GUIStyle(_small);
+                    rs.fontSize = 14;
+                    rs.alignment = TextAnchor.MiddleCenter;
+                    rs.normal.textColor = Color.white;
+                    GUI.Label(new Rect(rb.x, rb.y - 20, rb.width, 18),
+                        "BEING REVIVED — stay still", rs);
+                }
+                else
+                {
+                    var ws = new GUIStyle(_small);
+                    ws.fontSize = 16;
+                    ws.alignment = TextAnchor.MiddleCenter;
+                    ws.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
+                    GUI.Label(new Rect(0, h * 0.30f + 152, w, 22),
+                        "waiting for a teammate to revive you", ws);
+                }
+            }
+
+            // Revive channel — I'm the rescuer.
+            int rt = local.DisplayReviveTargetId;
+            if (rt >= 0 && _gm.State == GameState.Playing)
+            {
+                if (_gm.Remotes.TryGetValue(rt, out var rtarget))
+                {
+                    float frac = Mathf.Clamp01(rtarget.RevivePct / 100f);
+                    var rr = new Rect(w * 0.5f - 150, h * 0.62f, 300, 20);
+                    DrawRect(rr, new Color(0, 0, 0, 0.6f));
+                    DrawRect(new Rect(rr.x + 2, rr.y + 2, (rr.width - 2) * frac, rr.height - 4),
+                        new Color(0.35f, 0.95f, 0.5f));
+                    var rrs = new GUIStyle(_small);
+                    rrs.fontSize = 15;
+                    rrs.alignment = TextAnchor.MiddleCenter;
+                    rrs.normal.textColor = Color.white;
+                    GUI.Label(new Rect(rr.x, rr.y - 24, rr.width, 20),
+                        "REVIVING " + rtarget.PlayerName, rrs);
+                }
+            }
+            else if (_gm.ReviveTargetHint >= 0 && _gm.State == GameState.Playing
+                     && _gm.Remotes.TryGetValue(_gm.ReviveTargetHint, out var hintV))
+            {
+                var ps2 = new GUIStyle(_h1);
+                ps2.fontSize = 22;
+                ps2.alignment = TextAnchor.MiddleCenter;
+                ps2.normal.textColor = new Color(0.5f, 1f, 0.6f);
+                string key = InputManager.TouchMode ? "TAP REVIVE" : "PRESS F";
+                GUI.Label(new Rect(0, h * 0.62f - 4, w, 30),
+                    key + " — revive " + hintV.PlayerName, ps2);
+            }
+            else if (_gm.EnterHintVehicle >= 0 && _gm.State == GameState.Playing)
+            {
+                var es = new GUIStyle(_h1);
+                es.fontSize = 22;
+                es.alignment = TextAnchor.MiddleCenter;
+                es.normal.textColor = new Color(0.55f, 0.85f, 1f);
+                string ekey = InputManager.TouchMode ? "TAP ENTER" : "PRESS E";
+                GUI.Label(new Rect(0, h * 0.62f - 4, w, 30),
+                    ekey + " — take the vehicle", es);
+            }
+
+            // Vehicle HUD — speedo + hull integrity while at the wheel.
+            if (_gm.DrivingVehicle >= 0)
+            {
+                var vs = new GUIStyle(_h1);
+                vs.fontSize = 36;
+                vs.alignment = TextAnchor.MiddleCenter;
+                vs.normal.textColor = new Color(1f, 0.92f, 0.4f);
+                GUI.Label(new Rect(w * 0.5f - 200, h - 132, 400, 46),
+                    Mathf.RoundToInt(Mathf.Abs(_gm.LocalVehicleSpeed) * 3.6f) + " km/h", vs);
+
+                var hb = new Rect(w * 0.5f - 110, h - 76, 220, 14);
+                DrawRect(hb, new Color(0, 0, 0, 0.6f));
+                float hf = Mathf.Clamp01(_gm.LocalVehicleHp / Rules.VehicleHp);
+                DrawRect(new Rect(hb.x + 2, hb.y + 2, (hb.width - 2) * hf, hb.height - 4),
+                    Color.Lerp(new Color(0.9f, 0.25f, 0.2f), new Color(0.4f, 0.95f, 0.5f), hf));
+                var hs = new GUIStyle(_small);
+                hs.fontSize = 13;
+                hs.alignment = TextAnchor.MiddleCenter;
+                hs.normal.textColor = new Color(1f, 1f, 1f, 0.8f);
+                GUI.Label(new Rect(hb.x, hb.y - 18, hb.width, 16), "HULL", hs);
+            }
+
+            // Banner
+            if (!string.IsNullOrEmpty(_gm.BannerText) && Time.time < _gm.BannerUntil)
+            {
+                float alpha = Mathf.Clamp01((_gm.BannerUntil - Time.time) * 2f);
+                var bs = new GUIStyle(_title);
+                bs.fontSize = 84;
+                bs.normal.textColor = new Color(1f, 0.92f, 0.4f, alpha);
+                GUI.Label(new Rect(0, h * 0.34f, w, 220), _gm.BannerText, bs);
+            }
+
+            // Pause button (top-right corner)
+            if (Button(new Rect(w - 76, 12, 60, 44), "II", _btn))
+                _gm.Paused = true;
+        }
+
+        private float ModeReloadLeft(LocalPlayer p)
+        {
+            // Host reads the authoritative timer; clients their prediction.
+            if (p.State != null) return p.State.ReloadTimer;
+            return p.ReloadLeft;
+        }
+
+        private void DrawUtilityCell(float x, float y, float w, float h,
+            string text, Color col)
+        {
+            var st = new GUIStyle(_small);
+            st.fontSize = 17;
+            st.alignment = TextAnchor.MiddleCenter;
+            st.normal.textColor = col;
+            GUI.Label(new Rect(x, y, w, h), text, st);
+        }
+
+        private static Color RarityColor(Rarity r)
+        {
+            switch (r)
+            {
+                case Rarity.Uncommon: return new Color(0.45f, 0.95f, 0.5f);
+                case Rarity.Rare: return new Color(0.45f, 0.65f, 1f);
+                case Rarity.Epic: return new Color(0.8f, 0.5f, 1f);
+                case Rarity.Legendary: return new Color(1f, 0.65f, 0.2f);
+                default: return new Color(0.92f, 0.92f, 0.92f);
+            }
+        }
+
+        private void DrawWeaponSlots(Rect area, LocalPlayer local)
+        {
+            float slotW = (area.width - 4f) / 2f;
+            for (int i = 0; i < 2; i++)
+            {
+                var gun = i == 0 ? local.DisplayGun1 : local.DisplayGun2;
+                var r = new Rect(area.x + i * (slotW + 4f), area.y, slotW, area.height);
+                bool on = local.DisplaySlot == i;
+                bool empty = gun == null || gun.Base == WeaponId.None;
+
+                DrawRect(r, on ? new Color(1f, 0.85f, 0.3f, 0.85f) : new Color(0, 0, 0, 0.45f));
+                if (!on && !empty) // rarity strip on inactive slots
+                    DrawRect(new Rect(r.x, r.y, 5f, r.height), RarityColor(gun.Rarity));
+
+                var st = new GUIStyle(_small);
+                st.fontSize = 17;
+                st.alignment = TextAnchor.MiddleCenter;
+                if (empty)
+                {
+                    st.normal.textColor = new Color(1, 1, 1, 0.3f);
+                    GUI.Label(r, "EMPTY", st);
+                }
+                else
+                {
+                    st.normal.textColor = on ? Color.black : RarityColor(gun.Rarity);
+                    GUI.Label(r, gun.Def.Name.ToUpper() + "  " + (i + 1), st);
+                }
+            }
+        }
+
+        private void DrawZoneStatus(float w)
+        {
+            var z = _gm.Sim?.Zone;
+            if (z == null || _gm.State != GameState.Playing) return;
+
+            string text;
+            Color col;
+            if (z.Shrinking)
+            {
+                text = "ZONE CLOSING";
+                col = new Color(1f, 0.55f, 0.2f);
+            }
+            else
+            {
+                int t = Mathf.CeilToInt(z.TimeUntilChange);
+                text = $"zone shrinks in {t}s";
+                col = new Color(0.5f, 0.85f, 1f);
+            }
+
+            var st = new GUIStyle(_label);
+            st.fontSize = 24;
+            st.alignment = TextAnchor.MiddleRight;
+            st.normal.textColor = col;
+            GUI.Label(new Rect(w - 420, 64, 400, 32), text, st);
+        }
+
+        private void GetAlive(out int aAlive, out int bAlive, out int aTotal, out int bTotal)
+        {
+            aAlive = bAlive = aTotal = bTotal = 0;
+            if (_gm.Mode == AppMode.Host && _gm.Sim != null)
+            {
+                foreach (var p in _gm.Sim.Players)
+                {
+                    if (p.Team == Team.Alpha) { aTotal++; if (p.Alive) aAlive++; }
+                    else { bTotal++; if (p.Alive) bAlive++; }
+                }
+                return;
+            }
+            if (_gm.Local != null)
+            {
+                var t = _gm.Local.Team;
+                if (t == Team.Alpha) { aTotal++; if (_gm.Local.Alive) aAlive++; }
+                else { bTotal++; if (_gm.Local.Alive) bAlive++; }
+            }
+            foreach (var v in _gm.Remotes.Values)
+            {
+                if (v.Team == Team.Alpha) { aTotal++; if (v.Alive) aAlive++; }
+                else { bTotal++; if (v.Alive) bAlive++; }
+            }
+        }
+
+        /* ================= world labels ================= */
+
+        private void DrawWorldLabels()
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            foreach (var v in _gm.Remotes.Values)
+            {
+                if (v == null || !v.Alive) continue;
+                Vector3 sp = cam.WorldToScreenPoint(v.transform.position + Vector3.up * 2.45f);
+                if (sp.z <= 0f) continue;
+
+                Vector2 g = HudLayout.PxToGui(sp);
+                float gx = g.x, gy = g.y;
+
+                var st = new GUIStyle(_small);
+                st.fontSize = 18;
+                st.alignment = TextAnchor.MiddleCenter;
+                st.normal.textColor = v.Downed
+                    ? new Color(1f, 0.85f, 0.3f)
+                    : (v.Team == Team.Alpha
+                        ? new Color(0.55f, 0.78f, 1f) : new Color(1f, 0.6f, 0.55f));
+                if (v.Downed)
+                    GUI.Label(new Rect(gx - 90, gy - 56, 180, 22),
+                        $"DOWN {Mathf.CeilToInt(v.BleedPct / 100f * Rules.KnockBleedSec)}s", st);
+                GUI.Label(new Rect(gx - 90, gy - 30, 180, 24), v.PlayerName, st);
+
+                // hp bar
+                float frac = Mathf.Clamp01(v.Hp / Rules.PlayerMaxHp);
+                var bar = new Rect(gx - 40, gy - 6, 80, 7);
+                DrawRect(bar, new Color(0, 0, 0, 0.6f));
+                DrawRect(new Rect(bar.x + 1, bar.y + 1, (bar.width - 2) * frac, bar.height - 2),
+                    Color.Lerp(new Color(0.95f, 0.3f, 0.25f), new Color(0.35f, 0.95f, 0.4f), frac));
+            }
+        }
+
+        /* ================= touch controls ================= */
+
+        private void DrawTouchControls(float w, float h)
+        {
+            var dim = new Color(1f, 1f, 1f, 0.35f);
+
+            // Movement stick
+            Vector2 origin = InputManager.MoveActive
+                ? InputManager.MoveOriginGui
+                : new Vector2(w * 0.15f, h * 0.72f);
+            Vector2 knob = InputManager.MoveActive
+                ? InputManager.MoveKnobGui
+                : origin;
+            DrawCircle(origin, HudLayout.MoveRadius, InputManager.MoveActive
+                ? new Color(1f, 1f, 1f, 0.22f) : new Color(1f, 1f, 1f, 0.12f));
+            DrawCircle(knob, HudLayout.MoveRadius * 0.42f, new Color(1f, 1f, 1f, 0.35f));
+
+            DrawCircleButton(HudLayout.FirePos, HudLayout.FireR, "FIRE",
+                new Color(1f, 0.35f, 0.3f, 0.5f), dim);
+            DrawCircleButton(HudLayout.JumpPos, HudLayout.JumpR, "JUMP",
+                new Color(0.4f, 0.7f, 1f, 0.4f), dim);
+            DrawCircleButton(HudLayout.ReloadPos, HudLayout.ReloadR, "R",
+                new Color(1f, 0.85f, 0.3f, 0.4f), dim);
+            DrawCircleButton(HudLayout.SwitchPos, HudLayout.SwitchR, "SWAP",
+                new Color(0.6f, 1f, 0.6f, 0.4f), dim);
+
+            var local = _gm.Local;
+            int nades = local != null ? local.DisplayGrenades : 0;
+            int kits = local != null ? local.DisplayMedkits : 0;
+            DrawCircleButton(HudLayout.GrenadePos, HudLayout.GrenadeR,
+                nades > 0 ? "G " + nades : "G",
+                new Color(0.4f, 0.9f, 0.4f, nades > 0 ? 0.45f : 0.2f), dim);
+            DrawCircleButton(HudLayout.MedkitPos, HudLayout.MedkitR,
+                kits > 0 ? "M " + kits : "M",
+                new Color(1f, 0.5f, 0.55f, kits > 0 ? 0.45f : 0.2f), dim);
+
+            // Class ability — label switches between the short ability name
+            // (ready), the cooldown seconds, and glows while active.
+            float abCd = local != null ? local.DisplayAbilityCd : 0f;
+            bool abOn = local != null && local.DisplayAbilityT > 0f;
+            int abCls = local != null
+                ? Mathf.Min(local.DisplayClass, Rules.ClassCount - 1) : 0;
+            string abLabel = abCd > 0f
+                ? Mathf.CeilToInt(abCd).ToString()
+                : Rules.Classes[abCls].Short;
+            DrawCircleButton(HudLayout.AbilityPos, HudLayout.AbilityR, abLabel,
+                abOn ? new Color(1f, 0.75f, 0.25f, 0.6f)
+                     : new Color(0.3f, 0.95f, 0.95f,
+                         abCd > 0f ? 0.25f : 0.5f), dim);
+
+            // Contextual REVIVE button — only while a teammate needs pickup
+            // (or while I'm channeling, so the stop action stays reachable).
+            bool reviving = local != null && local.DisplayReviveTargetId >= 0;
+            if (reviving || _gm.ReviveTargetHint >= 0)
+                DrawCircleButton(HudLayout.RevivePos, HudLayout.ReviveR,
+                    reviving ? "..." : "REVIVE",
+                    new Color(0.35f, 0.95f, 0.5f, reviving ? 0.6f : 0.5f), dim);
+
+            // Contextual ENTER/EXIT button — mountable hull nearby, or exit
+            // while driving.
+            bool driving = _gm.DrivingVehicle >= 0;
+            if (driving || _gm.EnterHintVehicle >= 0)
+                DrawCircleButton(HudLayout.EnterPos, HudLayout.EnterR,
+                    driving ? "EXIT" : "ENTER",
+                    driving ? new Color(1f, 0.55f, 0.3f, 0.55f)
+                            : new Color(0.45f, 0.8f, 1f, 0.5f), dim);
+        }
+
+        private void DrawCircleButton(Vector2 c, float r, string text, Color fill, Color textColor)
+        {
+            DrawCircle(c, r, fill);
+            var st = new GUIStyle(_small);
+            st.fontSize = Mathf.RoundToInt(r * 0.42f);
+            st.alignment = TextAnchor.MiddleCenter;
+            st.normal.textColor = textColor;
+            GUI.Label(new Rect(c.x - r, c.y - r * 0.55f, r * 2, r), text, st);
+        }
+
+        /* ================= minimap ================= */
+
+        private void DrawMinimap(Rect r)
+        {
+            if (Time.time >= _mapNextUpdate)
+            {
+                _mapNextUpdate = Time.time + 0.2f;
+                UpdateMinimap();
+            }
+            DrawRect(r, new Color(0, 0, 0, 0.55f));
+            GUI.DrawTexture(new Rect(r.x + 3, r.y + 3, r.width - 6, r.height - 6), _mapTex);
+
+            var st = new GUIStyle(_small);
+            st.fontSize = 15;
+            st.normal.textColor = new Color(1f, 1f, 1f, 0.7f);
+            GUI.Label(new Rect(r.x + 6, r.y + r.height - 22, 60, 18), "N", st);
+        }
+
+        /// <summary>Buy-station menu: five fixed offers as rows under the
+        /// minimap. Keys 1-5 on desktop, tappable rows on touch (the rows
+        /// are hit-tested in InputManager, so they're plain labels here).
+        /// Unaffordable offers dim instead of disappearing.</summary>
+        private void DrawBuyMenu()
+        {
+            if (_gm.BuyStationHint < 0 || _gm.State != GameState.Playing) return;
+            var local = _gm.Local;
+            if (local == null || !local.Alive || local.DisplayDowned) return;
+
+            var panel = new Rect(HudLayout.BuyPanelX - 6f, HudLayout.BuyPanelY - 30f,
+                HudLayout.BuyRowW + 12f,
+                30f + Rules.BuyOffers.Length * (HudLayout.BuyRowH + HudLayout.BuyRowGap) + 4f);
+            DrawRect(panel, new Color(0f, 0f, 0f, 0.55f));
+
+            var head = new GUIStyle(_small);
+            head.fontSize = 16;
+            head.normal.textColor = new Color(0.3f, 0.95f, 0.85f);
+            GUI.Label(new Rect(panel.x + 8f, panel.y + 5f, panel.width - 16f, 22f),
+                "BUY STATION    $" + local.DisplayCredits, head);
+
+            var nameSt = new GUIStyle(_small);
+            nameSt.fontSize = 16;
+            var costSt = new GUIStyle(_small);
+            costSt.fontSize = 16;
+            costSt.alignment = TextAnchor.MiddleRight;
+
+            for (int i = 0; i < Rules.BuyOffers.Length; i++)
+            {
+                var offer = Rules.BuyOffers[i];
+                var r = HudLayout.BuyRowRect(i);
+                bool afford = local.DisplayCredits >= offer.Cost;
+                DrawRect(r, afford ? new Color(1f, 1f, 1f, 0.10f)
+                                   : new Color(1f, 1f, 1f, 0.04f));
+                string key = InputManager.TouchMode ? "" : (i + 1) + "   ";
+                nameSt.normal.textColor = afford ? Color.white
+                                                 : new Color(1f, 1f, 1f, 0.35f);
+                costSt.normal.textColor = afford ? new Color(1f, 0.85f, 0.25f)
+                                                 : new Color(1f, 1f, 1f, 0.3f);
+                GUI.Label(new Rect(r.x + 8f, r.y + 4f, r.width - 74f, r.height - 8f),
+                    key + offer.Name, nameSt);
+                GUI.Label(new Rect(r.x + r.width - 66f, r.y + 4f, 58f, r.height - 8f),
+                    "$" + offer.Cost, costSt);
+            }
+        }
+
+        private void UpdateMinimap()
+        {
+            if (_mapBase == null)
+            {
+                _mapTex = new Texture2D(MapRes, MapRes, TextureFormat.RGBA32, false)
+                {
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                _mapBase = new Color32[MapRes * MapRes];
+                BuildBaseMap();
+            }
+
+            var px = (Color32[])_mapBase.Clone();
+
+            var z = _gm.Sim?.Zone;
+            float half = Rules.MapHalfSize + 4f;
+
+            // Zone: fill outside with translucent red, ring in white.
+            if (z != null && _gm.State != GameState.Playing)
+            { /* lobby: no zone */ }
+            if (z != null && (_gm.State == GameState.Playing || _gm.State == GameState.Countdown))
+            {
+                float zcx = WorldToMap(z.CenterX, half);
+                float zcz = WorldToMap(z.CenterZ, half);
+                float zr = z.Radius / (half * 2f) * MapRes;
+                float r2 = zr * zr;
+                float ring = 2.2f;
+                for (int y = 0; y < MapRes; y++)
+                {
+                    for (int x = 0; x < MapRes; x++)
+                    {
+                        float dx = x - zcx, dy = y - zcz;
+                        float d2 = dx * dx + dy * dy;
+                        int i = y * MapRes + x;
+                        if (d2 > r2)
+                        {
+                            var c = px[i];
+                            px[i] = new Color32(c.r, (byte)(c.g * 0.6f), (byte)(c.b * 0.6f), c.a);
+                        }
+                        else if (d2 > (zr - ring) * (zr - ring))
+                        {
+                            px[i] = new Color32(255, 255, 255, 230);
+                        }
+                    }
+                }
+            }
+
+            // Pickups
+            if (_gm.Sim != null)
+            {
+                foreach (var pk in _gm.Sim.Pickups)
+                {
+                    if (!pk.Active && !pk.Falling) continue;
+                    DrawDot(px, pk.X, pk.Z, half, (Color32)GameManager.LootColor(pk), 2);
+                }
+
+                // Buy stations — fixed shops (cyan).
+                foreach (var st in _gm.Sim.Stations)
+                    DrawDot(px, st.X, st.Z, half, new Color32(60, 240, 220, 255), 3);
+
+                // Scout REVEAL: while a friendly scout's ability is active,
+                // enemies within range of that scout ping on my minimap.
+                var myTeam = _gm.Local != null ? _gm.Local.Team : Team.Alpha;
+                Vector3 scoutPos = default;
+                bool haveScout = false;
+                if (_gm.Local != null && _gm.Local.Alive
+                    && _gm.Local.Team == myTeam
+                    && _gm.Local.DisplayClass == (byte)PlayerClass.Scout
+                    && _gm.Local.DisplayAbilityT > 0f)
+                {
+                    scoutPos = _gm.Local.transform.position;
+                    haveScout = true;
+                }
+                if (!haveScout)
+                {
+                    foreach (var sc in _gm.Remotes.Values)
+                    {
+                        if (sc == null || !sc.Alive) continue;
+                        if (sc.ClassId != (byte)PlayerClass.Scout || sc.AbilityT <= 0f) continue;
+                        if (sc.Team != myTeam) continue; // only my scout helps me
+                        scoutPos = sc.transform.position;
+                        haveScout = true;
+                        break;
+                    }
+                }
+                if (haveScout)
+                {
+                    foreach (var e in _gm.Remotes.Values)
+                    {
+                        if (e == null || !e.Alive || e.Team == myTeam) continue;
+                        float ex = e.transform.position.x - scoutPos.x;
+                        float ez = e.transform.position.z - scoutPos.z;
+                        if (ex * ex + ez * ez > Rules.RevealRangeSq) continue;
+                        DrawDot(px, e.transform.position.x, e.transform.position.z,
+                            half, new Color32(255, 70, 60, 255), 3);
+                    }
+                }
+            }
+
+            // Players
+            foreach (var v in _gm.Remotes.Values)
+                if (v.Alive)
+                    DrawDot(px, v.transform.position.x, v.transform.position.z, half,
+                        v.Team == Team.Alpha ? new Color32(80, 150, 255, 255)
+                                             : new Color32(255, 90, 80, 255), 3);
+            if (_gm.Local != null && _gm.Local.Alive)
+                DrawDot(px, _gm.Local.transform.position.x, _gm.Local.transform.position.z, half,
+                    new Color32(255, 255, 255, 255), 3);
+
+            _mapTex.SetPixels32(px);
+            _mapTex.Apply(false);
+        }
+
+        private static float WorldToMap(float v, float half) =>
+            (v + half) / (half * 2f) * MapRes;
+
+        private void DrawDot(Color32[] px, float wx, float wz, float half, Color32 col, int radius)
+        {
+            int cx = Mathf.RoundToInt(WorldToMap(wx, half));
+            int cy = Mathf.RoundToInt(WorldToMap(wz, half));
+            for (int y = cy - radius; y <= cy + radius; y++)
+            {
+                if (y < 0 || y >= MapRes) continue;
+                for (int x = cx - radius; x <= cx + radius; x++)
+                {
+                    if (x < 0 || x >= MapRes) continue;
+                    px[y * MapRes + x] = col;
+                }
+            }
+        }
+
+        private void BuildBaseMap()
+        {
+            var ground = new Color32(58, 76, 54, 255);
+            var wall = new Color32(120, 126, 136, 255);
+            float half = Rules.MapHalfSize + 4f;
+
+            for (int i = 0; i < _mapBase.Length; i++) _mapBase[i] = ground;
+
+            foreach (var o in WorldBuilder.Obstacles)
+            {
+                int x0 = Mathf.RoundToInt(WorldToMap(o.xMin, half));
+                int x1 = Mathf.RoundToInt(WorldToMap(o.xMax, half));
+                int y0 = Mathf.RoundToInt(WorldToMap(o.yMin, half));
+                int y1 = Mathf.RoundToInt(WorldToMap(o.yMax, half));
+                for (int y = Mathf.Max(0, y0); y < Mathf.Min(MapRes, y1); y++)
+                    for (int x = Mathf.Max(0, x0); x < Mathf.Min(MapRes, x1); x++)
+                        _mapBase[y * MapRes + x] = wall;
+            }
+
+            // border
+            for (int i = 0; i < MapRes; i++)
+            {
+                _mapBase[i] = new Color32(90, 96, 106, 255);
+                _mapBase[(MapRes - 1) * MapRes + i] = new Color32(90, 96, 106, 255);
+                _mapBase[i * MapRes] = new Color32(90, 96, 106, 255);
+                _mapBase[i * MapRes + MapRes - 1] = new Color32(90, 96, 106, 255);
+            }
+        }
+
+        /* ================= primitives ================= */
+
+        private void EnsureTextures()
+        {
+            if (_white == null)
+            {
+                _white = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _white.SetPixel(0, 0, Color.white);
+                _white.Apply();
+            }
+            if (_circle == null)
+            {
+                const int s = 64;
+                _circle = new Texture2D(s, s, TextureFormat.RGBA32, false);
+                for (int y = 0; y < s; y++)
+                    for (int x = 0; x < s; x++)
+                    {
+                        float dx = x - (s - 1) * 0.5f, dy = y - (s - 1) * 0.5f;
+                        float d = Mathf.Sqrt(dx * dx + dy * dy) / (s * 0.5f);
+                        float a = Mathf.Clamp01((1f - d) * 4f); // soft edge
+                        _circle.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+                    }
+                _circle.Apply();
+            }
+        }
+
+        private void BuildStylesIfNeeded()
+        {
+            if (_title != null) return;
+
+            _title = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 72,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+            };
+            _title.normal.textColor = new Color(1f, 0.93f, 0.45f);
+
+            _h1 = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 34,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+            };
+            _h1.normal.textColor = Color.white;
+
+            _label = new GUIStyle(GUI.skin.label) { fontSize = 24, alignment = TextAnchor.MiddleLeft };
+            _label.normal.textColor = Color.white;
+
+            _small = new GUIStyle(GUI.skin.label) { fontSize = 20, alignment = TextAnchor.MiddleCenter };
+            _small.normal.textColor = new Color(1f, 1f, 1f, 0.85f);
+
+            _center = new GUIStyle(_small);
+
+            _btn = new GUIStyle(GUI.skin.button) { fontSize = 24, fontStyle = FontStyle.Bold };
+            _btnBig = new GUIStyle(GUI.skin.button) { fontSize = 30, fontStyle = FontStyle.Bold };
+        }
+
+        private GUIStyle BadLabel()
+        {
+            var s = new GUIStyle(_center);
+            s.normal.textColor = new Color(1f, 0.45f, 0.4f);
+            return s;
+        }
+
+        private bool Button(Rect r, string text, GUIStyle style)
+        {
+            return GUI.Button(r, text, style);
+        }
+
+        private void DrawRect(Rect r, Color c)
+        {
+            var old = GUI.color;
+            GUI.color = c;
+            GUI.DrawTexture(r, _white);
+            GUI.color = old;
+        }
+
+        private void DrawCircle(Vector2 c, float radius, Color col)
+        {
+            var old = GUI.color;
+            GUI.color = col;
+            GUI.DrawTexture(new Rect(c.x - radius, c.y - radius, radius * 2f, radius * 2f), _circle);
+            GUI.color = old;
+        }
+
+        private void Dim(float alpha)
+        {
+            DrawRect(new Rect(0, 0, HudLayout.W, HudLayout.H), new Color(0f, 0f, 0.04f, alpha));
+        }
+    }
+}

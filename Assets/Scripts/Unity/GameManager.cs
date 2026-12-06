@@ -1,0 +1,2529 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using LastRing.Core;
+using LastRing.Unity.Net;
+
+namespace LastRing.Unity
+{
+    public enum AppMode { Menu, Host, Client }
+
+    /// <summary>Central orchestrator: menus, hosting, joining, the local player,
+    /// remote players, firing, pickups, and all event routing. The actual match
+    /// rules live in LastRing.Core (unit-tested), the sockets in Net/.</summary>
+    public sealed class GameManager : MonoBehaviour
+    {
+        public static GameManager I;
+
+        [Header("Mode")]
+        public AppMode Mode = AppMode.Menu;
+        public string Status = "";
+        public string ManualIp = "";
+        public string PlayerName;
+        public bool Paused;
+
+        [Header("Session")]
+        public MatchSim Sim;
+        public HostServer Server;
+        public ClientNet Net;
+        public int MyId = -1;
+        public Team MyTeam;
+        public GameState State = GameState.Lobby;
+        public float StateTimer;
+        public float MatchTime;
+        public bool Solo;
+
+        [Header("Players")]
+        public LocalPlayer Local;
+        public readonly Dictionary<int, PlayerVisual> Remotes = new Dictionary<int, PlayerVisual>();
+
+        [Header("Presentation")]
+        public string BannerText = "";
+        public float BannerUntil;
+        public float DamageFlash;
+        float _flashSeen;   // rising edge of DamageFlash → phone haptic
+        public float Hitmarker;
+        public int CountdownSec = -1;
+        public readonly List<KeyValuePair<float, string>> KillFeed = new List<KeyValuePair<float, string>>();
+        public string HostIp = "";
+
+        /// <summary>Cached for the discovery beacon thread (read off-thread —
+        /// must never touch collections directly).</summary>
+        public volatile int HostPlayerCount;
+
+        // internals
+        private Transform _playersRoot;
+        private Transform _pickupRoot;
+        private Transform _vehicleRoot;
+        private CameraRig _rig;
+        private readonly Dictionary<int, GameObject> _pickupVisuals = new Dictionary<int, GameObject>();
+        private readonly Dictionary<int, GameObject> _chuteVisuals = new Dictionary<int, GameObject>();
+        private readonly List<GameObject> _stationVisuals = new List<GameObject>();
+        private float _orbit;
+        private float _stateAcc, _pingAcc;
+        private int _pingSeq;
+        private int _lastCountdown = -1;
+        private uint _seed;
+
+        /* -------- vehicles (Phase C1) -------- */
+
+        /// <summary>Rendered pose of one hull, smoothed toward the latest
+        /// host/snapshot target so 20 Hz updates still drive smoothly.</summary>
+        private sealed class VehView
+        {
+            public Vector3 Pos;
+            public float Yaw, Speed, Hp;
+            public bool Active;
+            public Vector3 TargetPos;
+            public float TargetYaw, TargetSpeed, TargetHp;
+            public bool TargetActive;
+            public bool Seeded;
+        }
+
+        private readonly Dictionary<int, VehicleVisual> _vehicleVisuals =
+            new Dictionary<int, VehicleVisual>();
+        private readonly Dictionary<int, VehView> _vehViews =
+            new Dictionary<int, VehView>();
+        private readonly List<Proto.SnapVehicle> _snapVehicles =
+            new List<Proto.SnapVehicle>();
+
+        /// <summary>Hull the local player can mount right now (-1 = none).</summary>
+        public int EnterHintVehicle = -1;
+        /// <summary>Hull the local player is riding (-1 = on foot).</summary>
+        public int DrivingVehicle = -1;
+        /// <summary>Live readouts for the driving HUD.</summary>
+        public float LocalVehicleSpeed;
+        public float LocalVehicleHp = Rules.VehicleHp;
+        private int _prevDrivingVehicle = -1;
+        private int _localVehicleId = -1;      // client: from own snapshot row
+        private Vector3 _localSnapPos;
+        private float _vehInputAcc;
+
+        /* ================================================================
+         *  Lifecycle
+         * ================================================================ */
+
+        private void Awake()
+        {
+            I = this;
+            Application.targetFrameRate = 60;
+            Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            InputManager.TouchMode = Application.isMobilePlatform;
+            PlayerName = "Player" + UnityEngine.Random.Range(100, 999);
+
+            Sfx.Init(gameObject);
+            Tracers.Init(transform);
+            WorldBuilder.Build();
+
+            _playersRoot = new GameObject("Players").transform;
+            _pickupRoot = new GameObject("Pickups").transform;
+            _vehicleRoot = new GameObject("Vehicles").transform;
+
+            SetupCameraAndLight();
+            ZoneRenderer.Create(transform);
+            Discovery.StartListening();
+
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.50f, 0.54f, 0.60f);
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Exponential;
+            RenderSettings.fogDensity = 0.0055f;
+            RenderSettings.fogColor = new Color(0.62f, 0.72f, 0.85f);
+
+            Status = "";
+        }
+
+        private void SetupCameraAndLight()
+        {
+            var cam = Camera.main;
+            if (cam == null)
+            {
+                var go = new GameObject("Main Camera") { tag = "MainCamera" };
+                cam = go.AddComponent<Camera>();
+                go.AddComponent<AudioListener>();
+            }
+            cam.nearClipPlane = 0.1f;
+            cam.farClipPlane = 400f;
+            // Solid colour matching the fog so the horizon melts into the sky.
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.62f, 0.72f, 0.85f);
+            _rig = cam.GetComponent<CameraRig>();
+            if (_rig == null) _rig = cam.gameObject.AddComponent<CameraRig>();
+
+            if (FindFirstObjectByType<Light>() == null)
+            {
+                var sun = new GameObject("Sun");
+                var light = sun.AddComponent<Light>();
+                light.type = LightType.Directional;
+                light.intensity = 1.05f;
+                light.color = new Color(1f, 0.96f, 0.90f);
+                light.shadows = LightShadows.Hard;      // cheap, huge visual gain
+                light.shadowStrength = 0.75f;
+                sun.transform.rotation = Quaternion.Euler(52f, -38f, 0f);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            Server?.Stop();
+            Net?.Close();
+            Discovery.StopBeacon();
+            Discovery.StopListening();
+            if (I == this) I = null;
+        }
+
+        /* ================================================================
+         *  Frame loop
+         * ================================================================ */
+
+        private void Update()
+        {
+            if (Mode == AppMode.Menu) Paused = false;
+            if (Mode != AppMode.Menu && Input.GetKeyDown(KeyCode.Escape))
+                Paused = !Paused;
+            InputManager.InputSuppressed = Paused;
+
+            float dt = Mathf.Min(Time.deltaTime, 0.1f);
+            InputManager.Sample();
+
+            // Lock only during live play: a locked cursor pins
+            // Input.mousePosition to the window centre, which would make
+            // every IMGUI lobby/connecting button unclickable on desktop
+            // (mobile taps don't use the cursor, so they were unaffected).
+            // F1's touch-layout preview needs the free cursor to click the
+            // on-screen buttons, so it opts out of the lock too.
+            bool locked = Mode != AppMode.Menu && !Paused && !InputManager.TouchForced
+                && (State == GameState.Countdown || State == GameState.Playing);
+            Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.visible = !locked;
+
+            Tracers.Tick(dt);
+            if (DamageFlash > 0f) DamageFlash -= dt * 1.6f;
+            if (Hitmarker > 0f) Hitmarker -= dt;
+            PruneKillFeed();
+
+            switch (Mode)
+            {
+                case AppMode.Menu:
+                    TickMenu(dt);
+                    break;
+                case AppMode.Host:
+                    TickHost(dt);
+                    break;
+                case AppMode.Client:
+                    TickClient(dt);
+                    break;
+            }
+
+            // Phones buzz once per fresh damage flash (rising edge — the
+            // flash itself decays above, so a volley only pulses when the
+            // screen actually flares again). Handheld.Vibrate exists only in
+            // the mobile API surface — desktop player assemblies strip it —
+            // so the call is compiled out of Windows builds entirely.
+#if UNITY_ANDROID || UNITY_IOS
+            if (Application.isMobilePlatform && DamageFlash > _flashSeen + 0.01f)
+                Handheld.Vibrate();
+#endif
+            _flashSeen = DamageFlash;
+
+            // Game input (fire / reload / switch) once a match object exists.
+            TickVehicleFrame(dt);
+            UpdateReviveHint();
+            UpdateBuyStationHint();
+            if (Mode != AppMode.Menu && Local != null && !Paused)
+                HandleGameInput(dt);
+        }
+
+        private void LateUpdate()
+        {
+            if (Mode == AppMode.Menu)
+            {
+                _orbit += Time.deltaTime * 0.055f;
+                var cam = _rig != null ? _rig.transform : Camera.main.transform;
+                cam.position = new Vector3(Mathf.Cos(_orbit) * 82f, 36f, Mathf.Sin(_orbit) * 82f);
+                cam.LookAt(new Vector3(0f, 4f, 0f));
+            }
+            else if (Local != null && _rig != null)
+            {
+                _rig.Target = Local;
+                _rig.FollowLate();
+            }
+
+            // Remote interpolation (client only — the host applies exactly).
+            if (Mode == AppMode.Client)
+            {
+                float rt = Time.time - Rules.InterpDelay;
+                foreach (var v in Remotes.Values)
+                    if (v.Alive) v.RenderInterpolated(rt);
+            }
+        }
+
+        /* ================================================================
+         *  Menu
+         * ================================================================ */
+
+        private void TickMenu(float dt)
+        {
+            // gentle ambient tracers? no — just idle.
+        }
+
+        public void HostGame(bool solo = false)
+        {
+            Server?.Stop();
+            Net?.Close();
+
+            _seed = (uint)Environment.TickCount ^ (uint)UnityEngine.Random.Range(1, int.MaxValue);
+            Sim = NewSim(_seed);
+            Sim.Solo = solo;
+            Solo = solo;
+            Server = new HostServer(Sim);
+            Server.Start();
+            WireHostEvents();
+
+            var ps = Server.AddLocalPlayer(PlayerName);
+            MyId = ps.Id;
+            MyTeam = ps.Team;
+
+            // The host never receives its own PlayerJoined/PlayerLeft
+            // messages — create/destroy remote visuals from server hooks.
+            Server.OnPlayerJoined = (id, name, team) =>
+            {
+                if (id != MyId && !Remotes.ContainsKey(id))
+                    CreateRemote(id, name, team);
+            };
+            Server.OnPlayerLeft = id =>
+            {
+                if (Remotes.TryGetValue(id, out var v))
+                {
+                    if (v != null) Destroy(v.gameObject);
+                    Remotes.Remove(id);
+                }
+            };
+
+            Local = LocalPlayer.Create(ps.Id, PlayerName, ps.Team, isHost: true, root: _playersRoot);
+            Local.State = ps;
+            PlaceInLobby(ps.Id, out float lx, out float lz, out float lyaw);
+            Local.Teleport(lx, 0f, lz, lyaw);
+            ps.X = lx; ps.Z = lz; ps.Yaw = lyaw;
+
+            Mode = AppMode.Host;
+            State = GameState.Lobby;
+            Status = "";
+            HostIp = Discovery.LocalIPv4();
+            HostPlayerCount = 1;
+
+            if (solo)
+            {
+                // Practice mode: no lobby, no discovery beacon — straight to
+                // the countdown. The match never ends (win checks need both
+                // teams), so leave via the pause menu.
+                Sim.StartCountdown();
+                State = GameState.Countdown;
+                StateTimer = Sim.StateTimer;
+            }
+            else
+            {
+                Discovery.StartBeacon(PlayerName, () => HostPlayerCount);
+            }
+            Sfx.Play("click");
+        }
+
+        public void JoinGame(string address)
+        {
+            Server?.Stop();
+            Net?.Close();
+            Status = "Connecting to " + address + " ...";
+            Mode = AppMode.Client;
+            State = GameState.Lobby;
+            var net = new ClientNet();
+            Net = net;
+            net.Connect(address, Rules.TcpPort, err =>
+            {
+                if (Status.StartsWith("Connecting")) Status = "Join failed: " + err;
+                _joinFailed = true;
+            });
+            Sfx.Play("click");
+        }
+
+        private bool _joinFailed;
+
+        public void BackToMenu()
+        {
+            Server?.Stop(); Server = null;
+            Net?.Close(); Net = null;
+            Discovery.StopBeacon();
+
+            foreach (var v in Remotes.Values) if (v != null) Destroy(v.gameObject);
+            Remotes.Clear();
+            if (Local != null) Destroy(Local.gameObject);
+            Local = null;
+            ClearPickupVisuals();
+            ClearGrenadeVisuals();
+            ClearVehicleVisuals();
+            Tracers.Clear();
+
+            Sim = null;
+            MyId = -1;
+            State = GameState.Lobby;
+            MatchTime = 0f;
+            CountdownSec = -1;
+            KillFeed.Clear();
+            BannerText = "";
+            Paused = false;
+            Solo = false;
+            InputManager.ResetAll();
+            Mode = AppMode.Menu;
+        }
+
+        private static void PlaceInLobby(int id, out float x, out float z, out float yaw)
+        {
+            float ang = id * 1.9f;
+            x = Mathf.Cos(ang) * 24f;
+            z = Mathf.Sin(ang) * 24f;
+            yaw = Mathf.Atan2(-x, -z) * Mathf.Rad2Deg;
+        }
+
+        /// <summary>Create a sim seeded with the arena's solid boxes so
+        /// grenades bounce off the same geometry every machine renders.</summary>
+        private static MatchSim NewSim(uint seed)
+        {
+            var s = new MatchSim(seed);
+            s.Solids.AddRange(WorldBuilder.Solids);
+            return s;
+        }
+
+        /* ================================================================
+         *  Host frame
+         * ================================================================ */
+
+        private const float SimStep = 1f / 50f;
+        private float _simAcc;
+
+        private void TickHost(float dt)
+        {
+            if (Sim == null || Server == null) return;
+
+            Server.Pump();
+            HostPlayerCount = Server.PlayerCount;
+
+            // Fixed-step simulation.
+            _simAcc += dt;
+            int steps = 0;
+            while (_simAcc >= SimStep && steps < 5)
+            {
+                Sim.Tick(SimStep);
+                _simAcc -= SimStep;
+                steps++;
+            }
+            if (steps == 5) _simAcc = 0f;
+
+            Server.Tick(dt);
+            MatchTime = Sim.MatchTime;
+            StateTimer = Sim.StateTimer;
+
+            DetectStateChanges();
+
+            // Countdown beeps.
+            if (State == GameState.Countdown)
+            {
+                int s = Mathf.CeilToInt(Sim.StateTimer);
+                if (s != _lastCountdown)
+                {
+                    _lastCountdown = s;
+                    CountdownSec = s;
+                    Server.Broadcast(Proto.EvCountdown(s));
+                    Sfx.Play("countdown");
+                }
+            }
+
+            // Local player movement + authoritative write-back.
+            if (Local != null)
+            {
+                Local.TickMovement(dt);
+                var ps = Server.Local;
+                // A rider's transform is derived from the hull each sim step —
+                // only the free-look angles are still the player's to report.
+                if (!ps.InVehicle && !Local.Driving)
+                {
+                    ps.X = Local.transform.position.x;
+                    ps.Y = Local.transform.position.y;
+                    ps.Z = Local.transform.position.z;
+                    ps.Moving = Local.Moving;
+                    ps.Grounded = Local.Grounded;
+                }
+                ps.Yaw = Local.Yaw;
+                ps.Pitch = Local.Pitch;
+                // DBNO pose for the host's own body (the host never gets a
+                // snapshot of itself — the sim state is the truth).
+                if (Local.Visual != null) Local.Visual.Downed = ps.Downed;
+                // Weapon/inventory state flows the other way: State is
+                // authoritative on the host and feeds the Display* reads.
+            }
+
+            // Apply authoritative state to remote visuals (exact, no interp).
+            foreach (var p in Sim.Players)
+            {
+                if (p.Id == MyId) continue;
+                if (!Remotes.TryGetValue(p.Id, out var v)) continue;
+                ApplyRemoteExact(v, p);
+            }
+
+            // Pickups + hulls
+            Sim.TickPickups(dt);
+            SyncPickupVisuals();
+            SyncGrenadeVisualsFromSim();
+            SyncVehiclesFromSim();
+            if (State == GameState.Playing && Local != null && Local.Alive
+                && !Local.DisplayDowned && DrivingVehicle < 0)
+                HostTryAutoCollect();
+        }
+
+        private void ApplyRemoteExact(PlayerVisual v, PlayerState p)
+        {
+            SetRiderVisible(v, p.VehicleId < 0);
+            v.Hp = p.Hp;
+            v.Weapon = p.Weapon;
+            v.WeaponRarity = (byte)p.CurGun.Rarity;
+            v.Ammo = p.Ammo;
+            v.RespawnSec = p.Alive ? -1 : (int)Mathf.Ceil(Mathf.Max(0f, p.RespawnTimer));
+            v.Downed = p.Downed;
+            v.BleedPct = p.Downed
+                ? (byte)Mathf.Clamp(Mathf.RoundToInt(p.BleedLeft / Rules.KnockBleedSec * 100f), 0, 100)
+                : (byte)0;
+            v.RevivePct = p.Downed
+                ? (byte)Mathf.Clamp(Mathf.RoundToInt(p.ReviveProgress / Rules.ReviveChannel * 100f), 0, 100)
+                : (byte)0;
+            if (p.Alive)
+            {
+                if (!v.Alive) { v.Alive = true; v.ResetVisual(p.X, p.Y, p.Z, p.Yaw); }
+                v.transform.position = new Vector3(p.X, p.Y, p.Z);
+                v.transform.rotation = Quaternion.Euler(0f, p.Yaw, 0f);
+                if (v.GunPivot != null)
+                    v.GunPivot.localRotation = Quaternion.Euler(p.Pitch, 0f, 0f);
+            }
+            else if (v.Alive)
+            {
+                v.Alive = false;
+            }
+        }
+
+        /* ================================================================
+         *  Client frame
+         * ================================================================ */
+
+        private void TickClient(float dt)
+        {
+            if (_joinFailed)
+            {
+                _joinFailed = false;
+                BackToMenu();
+                return;
+            }
+
+            var net = Net;
+            if (net == null) { BackToMenu(); return; }
+
+            if (net.Connecting) return; // waiting for TCP
+
+            net.Pump(Time.time, OnClientMsg, () =>
+            {
+                if (Status.StartsWith("Connecting") || Status == "Connected")
+                    Status = "Disconnected from host";
+                _joinFailed = true;
+            });
+
+            if (net.Connected && Time.time - net.LastRecvTime > Rules.ClientTimeout)
+            {
+                Status = "Host timed out";
+                _joinFailed = true;
+                return;
+            }
+
+            if (Local == null) return; // still waiting for Welcome
+
+            Local.TickMovement(dt);
+
+            // Send my state at ClientSendHz.
+            _stateAcc += dt;
+            if (_stateAcc >= 1f / Rules.ClientSendHz)
+            {
+                _stateAcc = 0f;
+                net.Send(Proto.ClientState(
+                    Local.transform.position.x, Local.transform.position.y, Local.transform.position.z,
+                    Local.Yaw, Local.Pitch, Local.Grounded, Local.Moving, Local.DisplaySlot));
+            }
+
+            // Keep-alive ping.
+            _pingAcc += dt;
+            if (_pingAcc >= 2f)
+            {
+                _pingAcc = 0f;
+                net.Send(Proto.Ping(_pingSeq++));
+            }
+
+            // Zone runs locally (deterministic copy of the host's).
+            if (State == GameState.Playing && Sim != null && Sim.Zone != null)
+                Sim.Zone.Tick(dt);
+
+            // Pickups
+            if (Sim != null && State == GameState.Playing)
+            {
+                Sim.TickPickups(dt);
+                SyncPickupVisuals();
+                if (Local.Alive && !Local.DisplayDowned && DrivingVehicle < 0)
+                    ClientTryAutoCollect();
+            }
+        }
+
+        /* ================================================================
+         *  Client message handling
+         * ================================================================ */
+
+        private void OnClientMsg(Msg type, byte[] p)
+        {
+            switch (type)
+            {
+                case Msg.Welcome:
+                    HandleWelcome(p);
+                    break;
+
+                case Msg.PlayerJoined:
+                {
+                    Proto.ReadPlayerJoined(p, out int id, out string name, out Team team);
+                    if (id == MyId || Remotes.ContainsKey(id)) break;
+                    CreateRemote(id, name, team);
+                    break;
+                }
+
+                case Msg.PlayerLeft:
+                {
+                    int id = Proto.ReadPlayerLeft(p);
+                    if (Remotes.TryGetValue(id, out var v))
+                    {
+                        Destroy(v.gameObject);
+                        Remotes.Remove(id);
+                    }
+                    break;
+                }
+
+                case Msg.Snapshot:
+                    HandleSnapshot(p);
+                    break;
+
+                case Msg.Event:
+                    HandleEvent(p);
+                    break;
+
+                case Msg.Error:
+                {
+                    var r = new ByteReader(p);
+                    Status = r.Str();
+                    _joinFailed = true;
+                    break;
+                }
+
+                case Msg.Pong:
+                    break;
+            }
+        }
+
+        private void HandleWelcome(byte[] p)
+        {
+            Proto.ReadWelcome(p, out int id, out Team team, out uint seed,
+                out GameState st, out int teamSize, out var roster);
+
+            MyId = id;
+            MyTeam = team;
+            _seed = seed;
+            Sim = NewSim(seed);
+            State = st;
+
+            PlaceInLobby(id, out float lx, out float lz, out float lyaw);
+            Local = LocalPlayer.Create(id, PlayerName, team, isHost: false, root: _playersRoot);
+            Local.Teleport(lx, 0f, lz, lyaw);
+
+            foreach (var r in roster)
+                if (r.id != MyId && !Remotes.ContainsKey(r.id))
+                    CreateRemote(r.id, r.name, r.team);
+
+            Status = "Connected";
+            Sfx.Play("click");
+        }
+
+        private void CreateRemote(int id, string name, Team team)
+        {
+            PlaceInLobby(id, out float x, out float z, out float yaw);
+            var v = PlayerVisual.Create(id, name, team, isLocal: false, root: _playersRoot);
+            v.Teleport(x, 0f, z, yaw);
+            Remotes[id] = v;
+        }
+
+        private void HandleSnapshot(byte[] p)
+        {
+            Proto.ReadSnapshot(p, out float matchTime, out GameState st,
+                out var players, out var grenades, out var vehicles);
+            MatchTime = matchTime;
+            if (st != State) SetClientState(st, StateTimer);
+
+            foreach (var sp in players)
+            {
+                bool alive = (sp.Flags & 1) != 0;
+
+                if (sp.Id == MyId)
+                {
+                    if (Local == null) continue;
+                    _localSnapPos = new Vector3(sp.X, sp.Y, sp.Z);
+                    _localVehicleId = sp.VehicleId;
+                    bool wasAlive = Local.Alive;
+                    Local.ApplySnapshotState(sp);
+                    if (alive && !wasAlive)
+                    {
+                        Local.SetAliveAt(sp.X, sp.Y, sp.Z, sp.Yaw);
+                    }
+                    else if (alive)
+                    {
+                        float d = Vector3.Distance(Local.transform.position,
+                            new Vector3(sp.X, sp.Y, sp.Z));
+                        if (d > 8f) Local.Teleport(sp.X, sp.Y, sp.Z, sp.Yaw);
+                    }
+                    continue;
+                }
+
+                if (!Remotes.TryGetValue(sp.Id, out var v)) continue;
+                SetRiderVisible(v, sp.VehicleId < 0); // riders hide inside the hull
+                v.Hp = sp.Hp;
+                v.Weapon = sp.Weapon;
+                v.WeaponRarity = sp.ActiveSlot == 0 ? sp.Gun1Rarity : sp.Gun2Rarity;
+                v.Ammo = sp.Ammo;
+                v.Flags = sp.Flags;
+                v.RespawnSec = sp.RespawnInt;
+                v.Downed = sp.Downed;
+                v.BleedPct = sp.BleedPct;
+                v.RevivePct = sp.RevivePct;
+                v.ClassId = sp.Class;
+                v.AbilityCd = sp.AbilityCd;
+                v.AbilityT = sp.AbilityT;
+                if (alive)
+                {
+                    if (!v.Alive) v.Alive = true;
+                    v.QueueSnapshot(sp.X, sp.Y, sp.Z, sp.Yaw, sp.Pitch);
+                }
+                else if (v.Alive)
+                {
+                    v.Alive = false;
+                }
+            }
+
+            SyncGrenadeVisuals(grenades);
+            SyncVehicles(vehicles);
+        }
+
+        /* ================================================================
+         *  Events (client)
+         * ================================================================ */
+
+        private void HandleEvent(byte[] p)
+        {
+            Proto.ReadEvent(p, out var kind, out var r);
+            switch (kind)
+            {
+                case EventKind.Damaged:
+                {
+                    int victim = r.I32();
+                    int attacker = r.I32();
+                    r.F32(); // amount — read to advance the stream
+                    float hpLeft = r.F32();
+                    if (victim == MyId && Local != null)
+                    {
+                        Local.Hp = hpLeft;
+                        Local.Visual.Hp = hpLeft;
+                        DamageFlash = 1f;
+                        Sfx.Play("hurt", 0.9f);
+                    }
+                    else if (Remotes.TryGetValue(victim, out var v))
+                    {
+                        v.Hp = hpLeft;
+                        v.FlashDamage();
+                    }
+                    if (attacker == MyId && victim != MyId)
+                    {
+                        Hitmarker = 0.22f;
+                        Sfx.Play("hit", 0.8f);
+                    }
+                    break;
+                }
+
+                case EventKind.Killed:
+                {
+                    int victim = r.I32();
+                    int killer = r.I32();
+                    string kn = killer >= 0 ? NameOf(killer) : "THE ZONE";
+                    AddKillFeed(kn + "  >  " + NameOf(victim));
+                    Sfx.Play("kill", 0.8f);
+                    if (victim == MyId) Local?.SetDead();
+                    else if (Remotes.TryGetValue(victim, out var v)) v.Alive = false;
+                    break;
+                }
+
+                case EventKind.Respawned:
+                {
+                    int pid = r.I32();
+                    float x = r.F32(), z = r.F32(), yaw = r.F32();
+                    if (pid == MyId) Local?.SetAliveAt(x, 0f, z, yaw);
+                    else if (Remotes.TryGetValue(pid, out var v)) v.ResetVisual(x, 0f, z, yaw);
+                    break;
+                }
+
+                case EventKind.MatchStarted:
+                {
+                    uint seed = r.U32();
+                    float cd = r.F32();
+                    if (Sim == null) Sim = NewSim(seed);
+                    Sim.Seed = seed;
+                    Sim.Zone = new ZoneSim(seed ^ MatchSim.ZoneSeedSalt);
+                    Sim.GeneratePickups();
+                    RebuildPickupVisuals();
+                    ClearGrenadeVisuals();
+                    ClearVehicleVisuals();
+                    KillFeed.Clear();
+                    Banner("FIGHT!", 2f);
+                    Sfx.Play("start");
+                    break;
+                }
+
+                case EventKind.MatchEnded:
+                {
+                    var winner = (Team)r.U8();
+                    bool draw = r.U8() != 0;
+                    var reason = (EndReason)r.U8();
+                    string text = draw ? "DRAW!"
+                        : winner == Team.Alpha ? "ALPHA WINS!" : "BRAVO WINS!";
+                    Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time" : "elimination"), 5f);
+                    Sfx.Play("end");
+                    break;
+                }
+
+                case EventKind.ZoneUpdate:
+                {
+                    float cx = r.F32(), cz = r.F32(), radius = r.F32();
+                    int phase = r.I32();
+                    r.U8(); // shrinking
+                    r.F32(); // timer
+                    var z = Sim?.Zone;
+                    if (z != null && (z.Phase != phase || Mathf.Abs(z.Radius - radius) > 4f))
+                    {
+                        z.CenterX = cx; z.CenterZ = cz; z.Radius = radius; z.Phase = phase;
+                    }
+                    break;
+                }
+
+                case EventKind.PickupTaken:
+                {
+                    int pickupId = r.I32();
+                    int playerId = r.I32();
+                    ClientOnPickupTaken(pickupId, playerId);
+                    break;
+                }
+
+                case EventKind.SlotSwitched:
+                {
+                    int pid = r.I32();
+                    byte slot = r.U8();
+                    if (pid == MyId && Local != null) Local.ActiveSlot = slot;
+                    break;
+                }
+
+                case EventKind.GrenadeThrown:
+                {
+                    int pid = r.I32();
+                    float ox = r.F32(), oy = r.F32(), oz = r.F32();
+                    r.F32(); r.F32(); r.F32(); // velocity — snapshot owns positions
+                    Vector3 pos = pid == MyId && Local != null
+                        ? Local.transform.position
+                        : (Remotes.TryGetValue(pid, out var s) ? s.transform.position
+                            : new Vector3(ox, oy, oz));
+                    Sfx.PlayAt("throw", pos, 0.8f);
+                    break;
+                }
+
+                case EventKind.GrenadeExploded:
+                {
+                    float x = r.F32(), y = r.F32(), z = r.F32();
+                    SpawnBoom(new Vector3(x, y, z));
+                    break;
+                }
+
+                case EventKind.MedkitStarted:
+                {
+                    int pid = r.I32();
+                    if (pid == MyId && Local != null) Local.MedkitLeft = Rules.MedkitChannel;
+                    break;
+                }
+
+                case EventKind.ArmorBroke:
+                {
+                    int pid = r.I32();
+                    if (pid == MyId)
+                    {
+                        Banner("VEST BROKEN", 1.2f);
+                        Sfx.Play("hurt", 0.7f);
+                    }
+                    break;
+                }
+
+                case EventKind.Downed:
+                {
+                    int victim = r.I32();
+                    int attacker = r.I32();
+                    string an = attacker >= 0 ? NameOf(attacker) : "THE ZONE";
+                    AddKillFeed(an + " knocked " + NameOf(victim));
+                    if (victim == MyId)
+                    {
+                        if (Local != null)
+                        {
+                            Local.Downed = true;
+                            Local.BleedLeft = Rules.KnockBleedSec;
+                            Local.Visual.Downed = true;
+                        }
+                        Banner("YOU ARE DOWN", 2f);
+                        DamageFlash = 1f;
+                        Sfx.Play("hurt", 1f);
+                    }
+                    else if (Remotes.TryGetValue(victim, out var v))
+                    {
+                        v.Downed = true;
+                        v.FlashDamage();
+                        Sfx.PlayAt("kill", v.transform.position, 0.75f);
+                    }
+                    if (attacker == MyId && victim != MyId)
+                    {
+                        Hitmarker = 0.22f;
+                        Sfx.Play("hit", 0.9f);
+                    }
+                    break;
+                }
+
+                case EventKind.Revived:
+                {
+                    int target = r.I32();
+                    int rescuer = r.I32();
+                    AddKillFeed(NameOf(rescuer) + " revived " + NameOf(target));
+                    if (target == MyId)
+                    {
+                        if (Local != null)
+                        {
+                            Local.Downed = false;
+                            Local.BleedLeft = 0f;
+                            Local.RevivePctOnMe = 0;
+                            Local.Visual.Downed = false;
+                        }
+                        Banner("REVIVED!", 1.5f);
+                        Sfx.Play("heal", 1f);
+                    }
+                    else if (Remotes.TryGetValue(target, out var v))
+                    {
+                        v.Downed = false;
+                        v.RevivePct = 0;
+                    }
+                    if (rescuer == MyId && Local != null) Local.ReviveTargetId = -1;
+                    if (rescuer == MyId) Sfx.Play("heal", 0.9f);
+                    break;
+                }
+
+                case EventKind.ReviveState:
+                {
+                    int rescuer = r.I32();
+                    int target = r.I32();
+                    bool started = r.U8() != 0;
+                    // The host's verdict on my own request (accept + every
+                    // movement/damage/range cancel it detects).
+                    if (rescuer == MyId && Local != null)
+                        Local.ReviveTargetId = started ? target : -1;
+                    break;
+                }
+
+                case EventKind.Reloaded:
+                    break; // remote reload animation is cosmetic; ammo comes via snapshots
+
+                case EventKind.Countdown:
+                    CountdownSec = r.I32();
+                    Sfx.Play("countdown");
+                    break;
+
+                case EventKind.StateChanged:
+                {
+                    var st = (GameState)r.U8();
+                    float timer = r.F32();
+                    SetClientState(st, timer);
+                    break;
+                }
+
+                case EventKind.Fired:
+                {
+                    int shooter = r.I32();
+                    float ox = r.F32(), oy = r.F32(), oz = r.F32();
+                    float dx = r.F32(), dy = r.F32(), dz = r.F32();
+                    int hitId = r.I32();
+                    OnRemoteFired(shooter, ox, oy, oz, dx, dy, dz, hitId);
+                    break;
+                }
+
+                case EventKind.VehicleEnter:
+                {
+                    r.I32();              // vehicleId — pose arrives in snapshots
+                    int playerId = r.I32();
+                    r.U8();               // seat
+                    if (playerId != MyId && Remotes.TryGetValue(playerId, out var rv))
+                        SetRiderVisible(rv, false);
+                    if (playerId == MyId) Sfx.Play("click", 0.7f);
+                    break;
+                }
+
+                case EventKind.VehicleExit:
+                {
+                    r.I32();
+                    int playerId = r.I32();
+                    if (playerId != MyId && Remotes.TryGetValue(playerId, out var rv))
+                        SetRiderVisible(rv, true);
+                    if (playerId == MyId) Sfx.Play("click", 0.6f);
+                    break;
+                }
+
+                case EventKind.VehicleDestroyed:
+                {
+                    int vehId = r.I32();
+                    r.I32();              // attackerId — no kill credit on hulls
+                    float x = r.F32(), z = r.F32();
+                    if (_vehViews.TryGetValue(vehId, out var hv)) hv.TargetActive = false;
+                    SpawnBoom(new Vector3(x, 1.1f, z));
+                    if (Local != null && DrivingVehicle == vehId)
+                        Banner("YOUR RIDE IS DONE", 1.6f);
+                    break;
+                }
+
+                case EventKind.AirdropSpawned:
+                {
+                    int id = r.I32();
+                    float x = r.F32(), y = r.F32(), z = r.F32();
+                    byte lootKind = r.U8(), level = r.U8();
+                    byte wid = r.U8(), rar = r.U8(), att = r.U8();
+                    bool falling = r.U8() != 0;
+                    if (Sim == null || Sim.Pickups.FindIndex(p => p.Id == id) >= 0)
+                        break;
+                    var pk = Sim.AddAirdrop(id, x, y, z, lootKind, level,
+                        wid, rar, att, falling);
+                    AddPickupVisual(pk);
+                    AddKillFeed("AIRDROP INCOMING");
+                    Sfx.Play("zone", 0.5f);
+                    break;
+                }
+
+                case EventKind.AirdropLanded:
+                {
+                    // Authoritative snap: the host's crate just touched down.
+                    int id = r.I32();
+                    float y = r.F32();
+                    int idx = Sim != null ? Sim.Pickups.FindIndex(p => p.Id == id) : -1;
+                    if (idx >= 0)
+                    {
+                        var pk = Sim.Pickups[idx];
+                        pk.Falling = false;
+                        pk.Active = true;
+                        pk.Y = y;
+                        Sim.Pickups[idx] = pk;
+                    }
+                    break;
+                }
+
+                case EventKind.ItemBought:
+                {
+                    int pid = r.I32();
+                    int offer = r.I32();
+                    if (pid == MyId) BuyFeedback(offer);
+                    break;
+                }
+
+                case EventKind.AbilityUsed:
+                {
+                    int pid = r.I32();
+                    byte cls = r.U8();
+                    AbilityFeedback(pid, cls);
+                    break;
+                }
+            }
+        }
+
+        /// <summary>Confirm an ability activation: banner + sound when it's
+        /// mine, a kill-feed line for everyone else's. Effect state itself
+        /// arrives on the next snapshot.</summary>
+        private void AbilityFeedback(int playerId, byte cls)
+        {
+            if (cls >= Rules.Classes.Length) return;
+            var def = Rules.Classes[cls];
+            if (playerId == MyId)
+            {
+                Banner(def.Ability, 1.4f);
+                Sfx.Play("start", 0.7f);
+            }
+            else AddKillFeed(NameOf(playerId) + "  ·  " + def.Ability);
+        }
+
+        /// <summary>Confirm a purchase for the buyer. Both sides run this —
+        /// the host never receives its own broadcast, so the WireHostEvents
+        /// lambda calls it too. Granted state itself arrives via snapshot.</summary>
+        private void BuyFeedback(int offerIndex)
+        {
+            if (offerIndex < 0 || offerIndex >= Rules.BuyOffers.Length) return;
+            var offer = Rules.BuyOffers[offerIndex];
+            Banner("BOUGHT  " + offer.Name + "  -$" + offer.Cost, 1.6f);
+            Sfx.Play("pickup", 0.9f);
+        }
+
+        private void SetClientState(GameState st, float timer)
+        {
+            State = st;
+            StateTimer = timer;
+            if (st == GameState.Countdown) CountdownSec = Mathf.CeilToInt(timer);
+            if (st == GameState.Lobby)
+            {
+                CountdownSec = -1;
+                KillFeed.Clear();
+            }
+        }
+
+        private void OnRemoteFired(int shooter, float ox, float oy, float oz,
+            float dx, float dy, float dz, int hitId)
+        {
+            Vector3 dir = new Vector3(dx, dy, dz).normalized;
+
+            // The SHOOTER's weapon drives tracer colour + gunshot sound
+            // (earlier this read the victim's weapon — wrong on hits).
+            WeaponId w = WeaponId.Rifle;
+            var shooterV = Remotes.TryGetValue(shooter, out var sv) ? sv : null;
+            if (shooterV != null) w = shooterV.Weapon;
+            else if (shooter == MyId && Local != null) w = Local.DisplayWeapon;
+
+            Vector3 end;
+            if (hitId >= 0 && Remotes.TryGetValue(hitId, out var victim))
+                end = victim.transform.position + Vector3.up * 1.1f;
+            else if (hitId <= -2 && _vehViews.TryGetValue(Rules.VehicleIdFromHit(hitId), out var hv))
+                end = hv.Pos + Vector3.up * 0.9f;
+            else if (shooter == MyId && Local != null)
+                end = Local.transform.position + Vector3.up * 1.4f + dir * 30f;
+            else end = new Vector3(ox, oy, oz) + dir * 40f;
+
+            Tracers.Spawn(new Vector3(ox, oy, oz), end,
+                w == WeaponId.Shotgun ? new Color(1f, 0.7f, 0.3f) : new Color(1f, 0.9f, 0.5f));
+
+            Vector3 sPos = shooter == MyId && Local != null
+                ? Local.transform.position
+                : (shooterV != null ? shooterV.transform.position : new Vector3(ox, oy, oz));
+            if (shooterV != null) shooterV.MuzzleFlash();
+            else if (shooter == MyId && Local != null) Local.Visual?.MuzzleFlash();
+            Sfx.PlayAt(w == WeaponId.Shotgun ? "shotgun" : "shot", sPos, 0.85f);
+
+            if (hitId == MyId) DamageFlash = Mathf.Max(DamageFlash, 0.35f);
+        }
+
+        /* ================================================================
+         *  Host: sim event wiring + state transitions
+         * ================================================================ */
+
+        private void DetectStateChanges()
+        {
+            if (Sim == null) return;
+
+            if (Sim.State != State)
+            {
+                State = Sim.State;
+                StateTimer = Sim.StateTimer;
+                Server.Broadcast(Proto.EvStateChanged(State, StateTimer));
+
+                if (State == GameState.Playing)
+                {
+                    Sim.GeneratePickups();
+                    RebuildPickupVisuals();
+                    ClearVehicleVisuals();
+                    Server.Broadcast(Proto.EvMatchStarted(Sim.Seed, 3f));
+                    KillFeed.Clear();
+                    Banner("FIGHT!", 2f);
+                    Sfx.Play("start");
+
+                    // Teleport local player to its spawn.
+                    var ps = Server.Local;
+                    Local.SetAliveAt(ps.X, ps.Y, ps.Z, ps.Yaw);
+                }
+                else if (State == GameState.Lobby)
+                {
+                    ClearPickupVisuals();
+                    _lastCountdown = -1;
+                    CountdownSec = -1;
+                    // Fresh seed for the next round.
+                    _seed = (uint)Environment.TickCount ^ (uint)Time.frameCount * 2654435761u;
+                    Sim.Seed = _seed;
+                }
+                else if (State == GameState.Playing)
+                {
+                    _lastCountdown = -1;
+                }
+            }
+
+            StateTimer = Sim.StateTimer;
+        }
+
+        /// <summary>Wire MatchSim events → network broadcasts (host only).</summary>
+        public void WireHostEvents()
+        {
+            if (Sim == null) return;
+
+            Sim.OnDamage += (victim, attacker, amount) =>
+            {
+                Server.Broadcast(Proto.EvDamaged(victim.Id, attacker?.Id ?? -1, amount, victim.Hp));
+                if (victim.Id == MyId)
+                {
+                    DamageFlash = 1f;
+                    Sfx.Play("hurt", 0.9f);
+                }
+                else if (Remotes.TryGetValue(victim.Id, out var v)) v.FlashDamage();
+
+                if (attacker != null && attacker.Id == MyId && victim.Id != MyId)
+                {
+                    Hitmarker = 0.22f;
+                    Sfx.Play("hit", 0.8f);
+                }
+            };
+
+            Sim.OnKill += (victim, killer) =>
+            {
+                string kn = killer != null ? killer.Name : "THE ZONE";
+                AddKillFeed(kn + "  >  " + victim.Name);
+                Server.Broadcast(Proto.EvKilled(victim.Id, killer?.Id ?? -1));
+                Vector3 pos = new Vector3(victim.X, victim.Y, victim.Z);
+                Sfx.PlayAt("kill", pos, 0.85f);
+                if (victim.Id == MyId) Local?.SetDead();
+                else if (Remotes.TryGetValue(victim.Id, out var v)) v.Alive = false;
+            };
+
+            Sim.OnRespawn += p =>
+            {
+                Server.Broadcast(Proto.EvRespawned(p.Id, p.X, p.Z, p.Yaw));
+                if (p.Id == MyId) Local?.SetAliveAt(p.X, p.Y, p.Z, p.Yaw);
+                else if (Remotes.TryGetValue(p.Id, out var v)) v.ResetVisual(p.X, p.Y, p.Z, p.Yaw);
+            };
+
+            Sim.OnMatchEnd += (winner, reason) =>
+            {
+                bool draw = Sim.IsDraw;
+                Server.Broadcast(Proto.EvMatchEnded(winner, draw, reason));
+                string text = draw ? "DRAW!"
+                    : winner == Team.Alpha ? "ALPHA WINS!" : "BRAVO WINS!";
+                Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time" : "elimination"), 5f);
+                Sfx.Play("end");
+            };
+
+            Sim.OnArmorBroke += p =>
+            {
+                Server.Broadcast(Proto.EvArmorBroke(p.Id));
+                if (p.Id == MyId) { Banner("VEST BROKEN", 1.2f); Sfx.Play("hurt", 0.7f); }
+            };
+
+            Sim.OnDowned += (victim, attacker) =>
+            {
+                string an = attacker != null ? attacker.Name : "THE ZONE";
+                AddKillFeed(an + " knocked " + victim.Name);
+                Server.Broadcast(Proto.EvDowned(victim.Id, attacker?.Id ?? -1));
+                if (victim.Id == MyId)
+                {
+                    Banner("YOU ARE DOWN", 2f);
+                    DamageFlash = 1f;
+                    Sfx.Play("hurt", 1f);
+                }
+                else
+                {
+                    Vector3 pos = new Vector3(victim.X, victim.Y, victim.Z);
+                    Sfx.PlayAt("kill", pos, 0.75f);
+                    if (Remotes.TryGetValue(victim.Id, out var v))
+                    {
+                        v.Downed = true;
+                        v.FlashDamage();
+                    }
+                }
+                if (attacker != null && attacker.Id == MyId && victim.Id != MyId)
+                {
+                    Hitmarker = 0.22f;
+                    Sfx.Play("hit", 0.9f);
+                }
+            };
+
+            Sim.OnRevived += (target, rescuer) =>
+            {
+                AddKillFeed(rescuer.Name + " revived " + target.Name);
+                Server.Broadcast(Proto.EvRevived(target.Id, rescuer.Id));
+                if (target.Id == MyId || rescuer.Id == MyId) Sfx.Play("heal", 1f);
+                if (target.Id == MyId && Local != null)
+                {
+                    Banner("REVIVED!", 1.5f);
+                    Local.Visual.Downed = false;
+                }
+                else if (Remotes.TryGetValue(target.Id, out var v))
+                {
+                    v.Downed = false;
+                    v.RevivePct = 0;
+                }
+                if (rescuer.Id == MyId && Local != null) Local.ReviveTargetId = -1;
+            };
+
+            Sim.OnReviveChannel += (rescuer, targetId, started) =>
+            {
+                Server.Broadcast(Proto.EvReviveState(rescuer.Id, targetId, started));
+                if (rescuer.Id == MyId && Local != null)
+                    Local.ReviveTargetId = started ? targetId : -1;
+            };
+
+            Sim.OnGrenadeExploded += g =>
+            {
+                Server.Broadcast(Proto.EvGrenadeExploded(g.X, g.Y, g.Z));
+                SpawnBoom(new Vector3(g.X, g.Y, g.Z));
+            };
+
+            // Vehicles: the host never gets its own broadcasts back, so its
+            // local rider is driven from Sim state in TickVehicleFrame while
+            // remote riders are mirrored from these events (clients) or from
+            // ApplyRemoteExact (host).
+            Sim.OnVehicleEnter += (veh, rider, seat) =>
+            {
+                Server.Broadcast(Proto.EvVehicleEnter(veh.Id, rider.Id, seat));
+                Sfx.PlayAt("click", new Vector3(rider.X, rider.Y, rider.Z), 0.7f);
+            };
+
+            Sim.OnVehicleExit += (veh, rider) =>
+            {
+                Server.Broadcast(Proto.EvVehicleExit(veh.Id, rider.Id));
+                Sfx.PlayAt("click", new Vector3(rider.X, rider.Y, rider.Z), 0.6f);
+            };
+
+            Sim.OnVehicleDestroyed += (veh, attacker) =>
+            {
+                Server.Broadcast(Proto.EvVehicleDestroyed(
+                    veh.Id, attacker?.Id ?? -1, veh.X, veh.Z));
+                SpawnBoom(new Vector3(veh.X, 1.1f, veh.Z));
+                AddKillFeed((attacker != null ? attacker.Name : "THE ZONE")
+                    + " wrecked a ride");
+                if (attacker != null && attacker.Id == MyId)
+                    Banner("VEHICLE DESTROYED", 1.2f);
+            };
+
+            Sim.OnAirdropSpawned += pk =>
+            {
+                // Host already holds the crate (SpawnAirdrop added it) — it
+                // just needs its visual, then the wire payload for clients.
+                AddPickupVisual(pk);
+                AddKillFeed("AIRDROP INCOMING");
+                Sfx.Play("zone", 0.5f);
+                Server.Broadcast(Proto.EvAirdropSpawned(pk.Id, pk.X, pk.Y, pk.Z,
+                    (byte)pk.Kind, pk.Level,
+                    pk.Gun != null ? (byte)pk.Gun.Base : (byte)0,
+                    pk.Gun != null ? (byte)pk.Gun.Rarity : (byte)0,
+                    pk.Gun != null ? pk.Gun.Attachments : (byte)0,
+                    pk.Falling));
+            };
+
+            Sim.OnAirdropLanded += (id, y) =>
+            {
+                // Sim state already landed locally; clients get the snap.
+                Server.Broadcast(Proto.EvAirdropLanded(id, y));
+            };
+
+            Sim.OnItemBought += (p, offer) =>
+            {
+                Server.Broadcast(Proto.EvItemBought(p.Id, offer));
+                if (p.Id == MyId) BuyFeedback(offer);
+            };
+
+            Sim.OnAbilityUsed += (p, cls) =>
+            {
+                Server.Broadcast(Proto.EvAbilityUsed(p.Id, cls));
+                AbilityFeedback(p.Id, cls);
+            };
+
+            Sim.OnHeal += (p, amount) =>
+            {
+                if (amount <= 0f) return;
+                if (p.Id == MyId) Sfx.Play("heal", 0.9f);
+            };
+        }
+
+        /* ================================================================
+         *  Vehicles
+         * ================================================================ */
+
+        /// <summary>Refresh hull targets from a host sim pass or a snapshot.
+         /// The host copies exactly; clients keep a smoothed pose so 20 Hz
+         /// updates still drive and ride smoothly.</summary>
+        private void SyncVehicles(IReadOnlyList<Proto.SnapVehicle> list)
+        {
+            // Drop hulls that vanished (match reset).
+            if (_vehViews.Count > 0)
+            {
+                var stale = new List<int>();
+                foreach (var kv in _vehViews)
+                {
+                    bool live = false;
+                    foreach (var v in list) if (v.Id == kv.Key) { live = true; break; }
+                    if (!live) stale.Add(kv.Key);
+                }
+                foreach (var id in stale)
+                {
+                    _vehViews.Remove(id);
+                    if (_vehicleVisuals.TryGetValue(id, out var vis) && vis != null)
+                        Destroy(vis.gameObject);
+                    _vehicleVisuals.Remove(id);
+                }
+            }
+
+            foreach (var s in list)
+            {
+                if (!_vehViews.TryGetValue(s.Id, out var view))
+                {
+                    view = new VehView();
+                    _vehViews[s.Id] = view;
+                }
+                view.TargetPos = new Vector3(s.X, s.Y, s.Z);
+                view.TargetYaw = s.Yaw;
+                view.TargetSpeed = s.Speed;
+                view.TargetHp = s.Hp;
+                view.TargetActive = s.Active;
+                if (!view.Seeded)
+                {
+                    view.Seeded = true;
+                    view.Pos = view.TargetPos;
+                    view.Yaw = view.TargetYaw;
+                    view.Speed = view.TargetSpeed;
+                    view.Hp = view.TargetHp;
+                    view.Active = view.TargetActive;
+                }
+                if (Mode == AppMode.Host) // the host owns exact state
+                {
+                    view.Pos = view.TargetPos;
+                    view.Yaw = view.TargetYaw;
+                    view.Speed = view.TargetSpeed;
+                    view.Hp = view.TargetHp;
+                    view.Active = view.TargetActive;
+                }
+            }
+        }
+
+        private void SyncVehiclesFromSim()
+        {
+            if (Sim == null) return;
+            _snapVehicles.Clear();
+            foreach (var v in Sim.Vehicles)
+                _snapVehicles.Add(new Proto.SnapVehicle
+                {
+                    Id = v.Id, X = v.X, Y = v.Y, Z = v.Z,
+                    Yaw = v.Yaw, Speed = v.Speed, Hp = v.Hp, Active = v.Active,
+                });
+            SyncVehicles(_snapVehicles);
+        }
+
+        /// <summary>Per frame: smooth the hulls, keep their visuals and the
+        /// local rider in step, then work out the mount hint + steering feed.</summary>
+        private void TickVehicleFrame(float dt)
+        {
+            if (Mode == AppMode.Menu || Sim == null)
+            {
+                DrivingVehicle = -1;
+                EnterHintVehicle = -1;
+                return;
+            }
+
+            foreach (var kv in _vehViews)
+            {
+                var v = kv.Value;
+                if (!v.Seeded) continue;
+                float k = 1f - Mathf.Exp(-16f * dt);
+                v.Pos = Vector3.Lerp(v.Pos, v.TargetPos, k);
+                v.Yaw = Mathf.LerpAngle(v.Yaw, v.TargetYaw, k);
+                v.Speed = Mathf.Lerp(v.Speed, v.TargetSpeed, k);
+                v.Hp = Mathf.Lerp(v.Hp, v.TargetHp, k);
+                v.Active = v.TargetActive;
+            }
+
+            foreach (var kv in _vehViews)
+            {
+                if (!_vehicleVisuals.TryGetValue(kv.Key, out var vis) || vis == null)
+                {
+                    vis = VehicleVisual.Create(kv.Key, _vehicleRoot);
+                    _vehicleVisuals[kv.Key] = vis;
+                }
+                var v = kv.Value;
+                vis.transform.position = v.Pos;
+                vis.transform.rotation = Quaternion.Euler(0f, v.Yaw, 0f);
+                vis.ApplyState(v.Active, v.Hp, v.Speed, v.Yaw, dt);
+            }
+
+            // Which hull am I aboard? The host reads its own sim state,
+            // clients mirror their snapshot row.
+            int driving = Mode == AppMode.Host
+                ? (Server != null && Server.Local != null ? Server.Local.VehicleId : -1)
+                : _localVehicleId;
+            if (driving >= 0 && !_vehViews.ContainsKey(driving)) driving = -1;
+            DrivingVehicle = driving;
+
+            if (Local != null)
+            {
+                if (driving != _prevDrivingVehicle)
+                {
+                    SetRiding(driving >= 0);
+                    _prevDrivingVehicle = driving;
+                }
+                if (driving >= 0 && _vehViews.TryGetValue(driving, out var mine))
+                {
+                    Local.transform.position = mine.Pos; // hull owns the transform
+                    LocalVehicleSpeed = mine.Speed;
+                    LocalVehicleHp = mine.Hp;
+                }
+                else
+                {
+                    LocalVehicleSpeed = 0f;
+                    LocalVehicleHp = Rules.VehicleHp;
+                }
+            }
+
+            // Pull the third-person camera back so the whole car fits.
+            if (_rig != null)
+            {
+                bool riding = DrivingVehicle >= 0;
+                _rig.Distance = riding ? 6.6f : 4.6f;
+                _rig.Height = riding ? 2.3f : 1.55f;
+            }
+
+            UpdateEnterHint();
+            if (DrivingVehicle >= 0) SendVehicleInput(dt);
+        }
+
+        /// <summary>Mount/dismount for the local player (E key or the
+        /// contextual ENTER/EXIT touch button).</summary>
+        private void ToggleVehicle()
+        {
+            if (State != GameState.Playing || Local == null || !Local.Alive
+                || Local.DisplayDowned)
+                return;
+
+            if (DrivingVehicle >= 0)
+            {
+                if (Mode == AppMode.Host) Server.LocalExitVehicle();
+                else Net?.Send(Proto.ExitVehicle());
+                Sfx.Play("click", 0.6f);
+                return;
+            }
+
+            int id = EnterHintVehicle;
+            if (id < 0) return;
+            if (Mode == AppMode.Host) Server.LocalEnterVehicle(id);
+            else Net?.Send(Proto.EnterVehicle(id));
+            Sfx.Play("click", 0.6f);
+        }
+
+        /// <summary>Feed the stick to the hull: the host applies it straight
+        /// to its own sim, clients send it at the normal client rate.</summary>
+        private void SendVehicleInput(float dt)
+        {
+            if (Local == null) return;
+            float steer = InputManager.Move.x;
+            float throttle = InputManager.Move.y;
+            if (Mode == AppMode.Host)
+            {
+                Server.LocalVehicleInput(steer, throttle);
+                return;
+            }
+            _vehInputAcc += dt;
+            if (_vehInputAcc < 1f / Rules.ClientSendHz) return;
+            _vehInputAcc = 0f;
+            Net?.Send(Proto.VehicleInput(steer, throttle));
+        }
+
+        /// <summary>Nearest intact hull within mounting reach.</summary>
+        private void UpdateEnterHint()
+        {
+            EnterHintVehicle = -1;
+            if (Local == null || State != GameState.Playing) return;
+            if (!Local.Alive || Local.DisplayDowned || DrivingVehicle >= 0) return;
+            if (_vehViews.Count == 0) return;
+
+            Vector3 me = Local.transform.position;
+            float best = Rules.VehicleEnterRangeSq;
+            int bestId = -1;
+            foreach (var kv in _vehViews)
+            {
+                var v = kv.Value;
+                if (!v.Active) continue;
+                float dx = me.x - v.Pos.x, dz = me.z - v.Pos.z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 <= best) { best = d2; bestId = kv.Key; }
+            }
+            EnterHintVehicle = bestId;
+        }
+
+        /// <summary>Hide the local soldier while it rides inside a hull (the
+        /// car becomes the avatar) and stop its CharacterController fighting
+        /// the hull's collision. Stepping out resumes both at the sim's exit
+        /// point (host) or the latest snapshot row (client).</summary>
+        private void SetRiding(bool riding)
+        {
+            if (Local == null) return;
+            Local.Driving = riding;
+            if (Local.Visual != null && Local.Visual.gameObject.activeSelf == riding)
+                Local.Visual.gameObject.SetActive(!riding);
+
+            if (riding)
+            {
+                if (Local.Ctrl != null) Local.Ctrl.enabled = false;
+                Banner("AT THE WHEEL — STICK/WASD TO DRIVE, E TO EXIT", 2.4f);
+                Sfx.Play("start", 0.8f);
+                return;
+            }
+
+            Vector3 p = Mode == AppMode.Host && Server != null && Server.Local != null
+                ? new Vector3(Server.Local.X, Server.Local.Y, Server.Local.Z)
+                : _localSnapPos;
+            if (Local.Ctrl != null) Local.Ctrl.enabled = false;
+            Local.transform.position = p;
+            if (Local.Ctrl != null) Local.Ctrl.enabled = true;
+        }
+
+        private static void SetRiderVisible(PlayerVisual v, bool visible)
+        {
+            if (v == null) return;
+            if (v.gameObject.activeSelf != visible) v.gameObject.SetActive(visible);
+        }
+
+        private void ClearVehicleVisuals()
+        {
+            foreach (var go in _vehicleVisuals.Values) if (go != null) Destroy(go);
+            _vehicleVisuals.Clear();
+            _vehViews.Clear();
+            DrivingVehicle = -1;
+            _prevDrivingVehicle = -1;
+            _localVehicleId = -1;
+            EnterHintVehicle = -1;
+            LocalVehicleSpeed = 0f;
+            LocalVehicleHp = Rules.VehicleHp;
+            if (Local != null)
+            {
+                Local.Driving = false;
+                if (Local.Ctrl != null) Local.Ctrl.enabled = true;
+                if (Local.Visual != null) Local.Visual.gameObject.SetActive(true);
+            }
+            if (_rig != null) { _rig.Distance = 4.6f; _rig.Height = 1.55f; }
+        }
+
+        /* ================================================================
+         *  Input → actions
+         * ================================================================ */
+
+        private void HandleGameInput(float dt)
+        {
+            if (Local == null || !Local.Alive) { ConsumeQueues(); return; }
+            if (State == GameState.Finished) { ConsumeQueues(); return; }
+
+            // Revive toggle — checked before the downed gate so the queue
+            // never sticks (a downed player's press is dropped inside).
+            if (InputManager.ReviveQueued)
+            {
+                InputManager.ReviveQueued = false;
+                ToggleRevive();
+            }
+
+            // Mount/dismount — also before the downed gate for the same
+            // reason (a downed player's press is dropped inside ToggleVehicle).
+            if (InputManager.EnterQueued)
+            {
+                InputManager.EnterQueued = false;
+                ToggleVehicle();
+            }
+
+            // Buy station — before the downed gate so the press never sticks
+            // (TryBuyFromUI drops it when shopping is impossible anyway).
+            if (InputManager.BuyQueued >= 0)
+            {
+                int offer = InputManager.BuyQueued;
+                InputManager.BuyQueued = -1;
+                TryBuyFromUI(offer);
+            }
+
+            // Class ability — same reason: ToggleAbility re-checks every
+            // gate itself, so a blocked press is simply consumed.
+            if (InputManager.AbilityQueued)
+            {
+                InputManager.AbilityQueued = false;
+                ToggleAbility();
+            }
+
+            // Downed (DBNO): crawl only — no fire, reload, swap, throw, heal.
+            if (Local.DisplayDowned) { ConsumeQueues(); return; }
+
+            // At the wheel: steering only. No shooting, swapping, healing or
+            // throwing from a hull — dismount to fight (Rules blocks it too).
+            if (DrivingVehicle >= 0) { ConsumeQueues(); return; }
+
+            // Weapon swap: toggles between the two slots (CODM-style).
+            if (InputManager.SwitchQueued)
+            {
+                InputManager.SwitchQueued = false;
+                byte next = Local.DisplaySlot == 0 ? (byte)1 : (byte)0;
+                if (Mode == AppMode.Host)
+                {
+                    Server.LocalSwitch(next);
+                }
+                else
+                {
+                    if ((next == 0 ? Local.Gun1 : Local.Gun2).Base != WeaponId.None)
+                    {
+                        Local.ActiveSlot = next;
+                        Local.ReloadLeft = 0f;
+                        Local.MedkitLeft = 0f;
+                        Net?.Send(Proto.SwitchSlot(next));
+                    }
+                }
+                Sfx.Play("click", 0.6f);
+            }
+
+            if (InputManager.ReloadQueued)
+            {
+                InputManager.ReloadQueued = false;
+                Local.StartReloadPrediction();
+            }
+
+            if (InputManager.GrenadeQueued)
+            {
+                InputManager.GrenadeQueued = false;
+                ThrowGrenade();
+            }
+
+            if (InputManager.MedkitQueued)
+            {
+                InputManager.MedkitQueued = false;
+                UseMedkit();
+            }
+
+            if (InputManager.FireHeld) TryFire();
+        }
+
+        /// <summary>Throw along the camera's aim (slight up-bias added by the
+        /// sim). Host applies directly; clients request.</summary>
+        private void ThrowGrenade()
+        {
+            if (State != GameState.Playing || Local.DisplayDowned
+                || Local.DisplayGrenades <= 0) return;
+            var cam = Camera.main;
+            if (cam == null) return;
+            Vector3 d = cam.transform.forward;
+            if (Mode == AppMode.Host) Server.LocalThrow(d.x, d.y, d.z);
+            else Net?.Send(Proto.ThrowGrenade(d.x, d.y, d.z));
+            Sfx.Play("throw", 0.7f);
+        }
+
+        private void UseMedkit()
+        {
+            if (State != GameState.Playing || Local.DisplayDowned) return;
+            if (Local.DisplayReviveTargetId >= 0) return; // channels don't stack
+            if (Local.DisplayMedkits <= 0) return;
+            if (Local.DisplayMedkitLeft > 0f) return;
+            if (Local.DisplayHp >= Rules.PlayerMaxHp) return;
+            if (Mode == AppMode.Host) Server.LocalMedkit();
+            else
+            {
+                Local.MedkitLeft = Rules.MedkitChannel;
+                Net?.Send(Proto.UseMedkit());
+            }
+            Sfx.Play("click", 0.5f);
+        }
+
+        private void ConsumeQueues()
+        {
+            InputManager.SwitchQueued = false;
+            InputManager.ReloadQueued = false;
+            InputManager.GrenadeQueued = false;
+            InputManager.MedkitQueued = false;
+            InputManager.ReviveQueued = false;
+            InputManager.EnterQueued = false;
+            InputManager.BuyQueued = -1;
+            InputManager.AbilityQueued = false;
+        }
+
+        /// <summary>Nearest downed teammate within revive reach (for the
+        /// prompt + touch button); -1 when there's nobody to pick up.</summary>
+        public int ReviveTargetHint = -1;
+
+        private void UpdateReviveHint()
+        {
+            ReviveTargetHint = -1;
+            if (Local == null || State != GameState.Playing) return;
+            if (!Local.Alive || Local.DisplayDowned) return;
+            if (DrivingVehicle >= 0) return; // sealed inside a hull
+
+            // Self-heal a stale channel prediction: if the target vanished
+            // (disconnect — no event for that) or is already up, drop it.
+            if (Local.DisplayReviveTargetId >= 0)
+            {
+                bool live = Remotes.TryGetValue(Local.DisplayReviveTargetId, out var ch)
+                    && ch != null && ch.Downed;
+                if (!live && Mode == AppMode.Client) Local.ReviveTargetId = -1;
+                return; // busy channeling — no new hint
+            }
+
+            Vector3 me = Local.transform.position;
+            float best = Rules.ReviveRangeSq;
+            foreach (var kv in Remotes)
+            {
+                var v = kv.Value;
+                if (v == null || !v.Alive || !v.Downed || v.Team != Local.Team) continue;
+                Vector3 d = v.transform.position - me;
+                float d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+                if (d2 <= best) { best = d2; ReviveTargetHint = kv.Key; }
+            }
+        }
+
+        /// <summary>Nearest buy station within reach (drives the menu and
+        /// the key/row input); -1 when there's no shop to use.</summary>
+        public int BuyStationHint = -1;
+
+        private void UpdateBuyStationHint()
+        {
+            BuyStationHint = -1;
+            InputManager.BuyMenuOpen = false;
+            if (Sim == null || State != GameState.Playing || Local == null) return;
+            if (!Local.Alive || Local.DisplayDowned) return;
+            if (DrivingVehicle >= 0) return; // sealed inside a hull
+
+            Vector3 me = Local.transform.position;
+            float best = Rules.BuyRangeSq;
+            for (int i = 0; i < Sim.Stations.Count; i++)
+            {
+                var st = Sim.Stations[i];
+                float dx = me.x - st.X, dz = me.z - st.Z;
+                float d2 = dx * dx + dz * dz;
+                if (d2 <= best) { best = d2; BuyStationHint = i; }
+            }
+            InputManager.BuyMenuOpen = BuyStationHint >= 0;
+        }
+
+        /// <summary>Purchase an offer from the station the hint picked.
+        /// The host applies and broadcasts immediately; clients send the
+        /// request and hear back through EvItemBought (the granted state
+        /// itself rides the next snapshot).</summary>
+        public void TryBuyFromUI(int offer)
+        {
+            if (State != GameState.Playing || Local == null || BuyStationHint < 0) return;
+            if (!Local.Alive || Local.DisplayDowned || DrivingVehicle >= 0) return;
+            if (Mode == AppMode.Host)
+                Sim.TryBuy(Local.State, BuyStationHint, offer);
+            else
+                Net?.Send(Proto.Buy(BuyStationHint, offer));
+        }
+
+        /// <summary>Lobby class pick — the host applies it directly, clients
+        /// ask the host; the choice rides back on the next snapshot.</summary>
+        public void PickClass(int cls)
+        {
+            if (State != GameState.Lobby || Local == null) return;
+            if (cls < 0 || cls >= Rules.ClassCount) return;
+            if (Mode == AppMode.Host && Local.State != null)
+                Local.State.ClassId = (byte)cls;
+            else
+                Net?.Send(Proto.PickClass((byte)cls));
+            Sfx.Play("click", 0.5f);
+        }
+
+        /// <summary>Activate the class ability (C key / touch button).
+        /// The host applies and broadcasts immediately; clients send the
+        /// request and hear back through EvAbilityUsed.</summary>
+        public void ToggleAbility()
+        {
+            if (State != GameState.Playing || Local == null) return;
+            if (!Local.Alive || Local.DisplayDowned || DrivingVehicle >= 0) return;
+            if (Mode == AppMode.Host)
+                Sim.UseAbility(Local.State);
+            else
+                Net?.Send(Proto.UseAbility());
+        }
+
+        /// <summary>Start/stop the revive channel on the nearest downed
+        /// teammate. The host validates every tick and answers with an
+        /// EvReviveState event; clients show the channel only once it lands.</summary>
+        private void ToggleRevive()
+        {
+            if (State != GameState.Playing || Local == null || !Local.Alive
+                || Local.DisplayDowned)
+                return;
+
+            if (Local.DisplayReviveTargetId >= 0)
+            {
+                if (Mode == AppMode.Host) Server.LocalRevive(-1, false);
+                else
+                {
+                    Local.ReviveTargetId = -1; // optimistic stop (host confirms)
+                    Net?.Send(Proto.Revive(-1, false));
+                }
+                return;
+            }
+
+            int target = ReviveTargetHint;
+            if (target < 0) return;
+            if (Mode == AppMode.Host) Server.LocalRevive(target, true);
+            else Net?.Send(Proto.Revive(target, true));
+            Sfx.Play("click", 0.6f);
+        }
+
+        /// <summary>Raycast-based hitscan with weapon spread; shotgun fires a
+        /// pellet burst. Host validates and applies; clients request.</summary>
+        private void TryFire()
+        {
+            if (Local == null || !Local.Alive || State != GameState.Playing) return;
+            if (Local.DisplayDowned) return; // DBNO: no shooting from the floor
+            if (Local.Driving) return;       // no shooting from a moving hull
+            if (Paused) return;
+            if (Local.DisplayCooldown > 0f || Local.IsReloading) return;
+            if (Local.DisplayAmmo <= 0)
+            {
+                Local.StartReloadPrediction();
+                return;
+            }
+
+            var gun = Local.DisplayGun;
+            var def = gun.Def;
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            Vector3 origin = cam.transform.position;
+            Vector3 baseDir = cam.transform.forward;
+            float spread = gun.Spread * 0.45f; // tune: full cone is too wild on touch
+
+            int bestId = -1;
+            float bestDist = gun.Range;
+            int bestPellets = 0;
+            bool bestHead = false;
+
+            // Hulls ride in the same raycast but report negative hit ids.
+            int bestVehId = -1;
+            float bestVehDist = gun.Range;
+            int bestVehPellets = 0;
+
+            const int aimMask = ~(1 << 9); // everything except own body
+
+            for (int i = 0; i < def.Pellets; i++)
+            {
+                Vector3 dir = baseDir;
+                if (spread > 0.01f)
+                {
+                    dir = Quaternion.Euler(
+                        UnityEngine.Random.Range(-spread, spread),
+                        UnityEngine.Random.Range(-spread, spread), 0f) * baseDir;
+                }
+
+                if (!Physics.Raycast(origin, dir, out RaycastHit hit, def.Range,
+                        aimMask, QueryTriggerInteraction.Ignore))
+                    continue;
+
+                var v = hit.collider.GetComponentInParent<PlayerVisual>();
+                if (v == null || v.IsLocal || !v.Alive)
+                {
+                    var hv = hit.collider.GetComponentInParent<VehicleVisual>();
+                    if (hv != null && hv.Active)
+                    {
+                        if (hv.Id == bestVehId)
+                        {
+                            bestVehPellets++;
+                            if (hit.distance < bestVehDist) bestVehDist = hit.distance;
+                        }
+                        else if (bestVehId == -1 || hit.distance < bestVehDist)
+                        {
+                            bestVehId = hv.Id;
+                            bestVehPellets = 1;
+                            bestVehDist = hit.distance;
+                        }
+                    }
+                    continue;
+                }
+
+                // Tally pellets per victim; keep the target with the most hits.
+                if (v.Id == bestId)
+                {
+                    bestPellets++;
+                    if (hit.distance < bestDist) bestDist = hit.distance;
+                    bestHead |= hit.point.y - v.transform.position.y >= 1.45f;
+                }
+                else if (bestId == -1 || hit.distance < bestDist)
+                {
+                    if (v.Id != bestId) bestPellets = 0;
+                    bestId = v.Id;
+                    bestPellets++;
+                    bestDist = hit.distance;
+                    bestHead = hit.point.y - v.transform.position.y >= 1.45f;
+                }
+            }
+
+            // The closer of the two candidates wins (a player can stand
+            // behind a hull, and a hull can block a player shot).
+            if (bestVehId >= 0 && (bestId == -1 || bestVehDist < bestDist))
+            {
+                bestId = Rules.VehicleHitId(bestVehId);
+                bestDist = bestVehDist;
+                bestPellets = Mathf.Max(1, bestVehPellets);
+                bestHead = false;
+                Hitmarker = 0.22f; // hulls fire no Damaged event back
+            }
+
+            // Muzzle: right of camera, slightly down.
+            Vector3 muzzle = origin + cam.transform.forward * 0.6f
+                           + cam.transform.right * 0.25f - cam.transform.up * 0.12f;
+            Vector3 end = bestId != -1
+                ? origin + baseDir * bestDist
+                : origin + baseDir * gun.Range;
+
+            int pelletsOnTarget = bestId != -1 ? Mathf.Max(1, bestPellets) : 0;
+
+            Local.FireCooldown = gun.FireInterval;
+
+            if (Mode == AppMode.Host)
+            {
+                Server.LocalFire(muzzle.x, muzzle.y, muzzle.z,
+                    baseDir.x, baseDir.y, baseDir.z,
+                    bestId, bestHead, bestDist, pelletsOnTarget);
+            }
+            else
+            {
+                Net?.Send(Proto.Fire(gun.Base,
+                    muzzle.x, muzzle.y, muzzle.z,
+                    baseDir.x, baseDir.y, baseDir.z,
+                    bestId, bestHead, bestDist, pelletsOnTarget));
+                Local.Ammo--;
+                if (Local.Ammo <= 0 && Local.Reserve > 0)
+                    Local.ReloadLeft = gun.ReloadTime;
+            }
+
+            Tracers.Spawn(muzzle, end,
+                def.Id == WeaponId.Shotgun ? new Color(1f, 0.7f, 0.3f) : new Color(1f, 0.9f, 0.5f));
+            Local.Visual?.MuzzleFlash();
+            Sfx.Play(def.Id == WeaponId.Shotgun ? "shotgun" : "shot",
+                Mode == AppMode.Host ? 1f : 0.9f,
+                UnityEngine.Random.Range(0.95f, 1.05f));
+        }
+
+        /* ================================================================
+         *  Pickups
+         * ================================================================ */
+
+        private bool InPickupRange(LocalPlayer p, MatchSim.Pickup pk)
+        {
+            float dx = p.transform.position.x - pk.X;
+            float dy = (p.transform.position.y + 0.9f) - pk.Y;
+            float dz = p.transform.position.z - pk.Z;
+            return dx * dx + dy * dy + dz * dz <= 2.2f * 2.2f;
+        }
+
+        /// <summary>Pure check: would collecting this pickup change anything?
+        /// Mirrors MatchSim.ApplyLoot's rejections without mutating state.</summary>
+        private bool WouldGain(MatchSim.Pickup pk)
+        {
+            var l = Local;
+            if (l == null) return false;
+            switch (pk.Kind)
+            {
+                case LootKind.Health:
+                    return l.DisplayHp < Rules.PlayerMaxHp;
+                case LootKind.Ammo:
+                    return l.DisplayGun.Reserve < Rules.MaxReserveAmmo;
+                case LootKind.Weapon:
+                    // Auto-pick only with a free slot; both-full swaps come
+                    // in a later phase with an explicit prompt.
+                    return l.State != null
+                        ? l.State.Gun1.Base == WeaponId.None || l.State.Gun2.Base == WeaponId.None
+                        : l.Gun1.Base == WeaponId.None || l.Gun2.Base == WeaponId.None;
+                case LootKind.Armor:
+                {
+                    int lvl = l.DisplayArmorLevel;
+                    return pk.Level > lvl ||
+                           (pk.Level == lvl && l.DisplayArmorHp < Rules.ArmorMaxHp[lvl]);
+                }
+                case LootKind.Helmet:
+                    return pk.Level > l.DisplayHelmet;
+                case LootKind.Grenade:
+                    return l.DisplayGrenades < Rules.MaxGrenades;
+                case LootKind.Medkit:
+                    return l.DisplayMedkits < Rules.MaxMedkits;
+                case LootKind.Credits:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static string RarityName(Rarity r)
+        {
+            switch (r)
+            {
+                case Rarity.Uncommon: return "UNCOMMON";
+                case Rarity.Rare: return "RARE";
+                case Rarity.Epic: return "EPIC";
+                case Rarity.Legendary: return "LEGENDARY";
+                default: return "COMMON";
+            }
+        }
+
+        /// <summary>Toast text for a collected pickup (CODM-style).</summary>
+        private static string LootLabel(MatchSim.Pickup pk)
+        {
+            switch (pk.Kind)
+            {
+                case LootKind.Weapon:
+                    return pk.Gun != null
+                        ? $"{RarityName(pk.Gun.Rarity)} {pk.Gun.Def.Name.ToUpper()}"
+                        : "WEAPON";
+                case LootKind.Armor: return $"LEVEL {pk.Level} VEST";
+                case LootKind.Helmet: return $"LEVEL {pk.Level} HELMET";
+                case LootKind.Grenade: return "GRENADE";
+                case LootKind.Medkit: return "MEDKIT";
+                case LootKind.Credits: return $"+{pk.Level} CREDITS";
+                case LootKind.Health: return "MED PACK";
+                case LootKind.Ammo: return "AMMO";
+                default: return "LOOT";
+            }
+        }
+
+        private void HostTryAutoCollect()
+        {
+            // Index loop, NOT foreach: TryCollect writes Pickups[idx] which
+            // bumps the List enumerator version and would throw on MoveNext.
+            for (int i = 0; i < Sim.Pickups.Count; i++)
+            {
+                var pk = Sim.Pickups[i];
+                if (!pk.Active) continue;
+                if (!InPickupRange(Local, pk)) continue;
+                if (!WouldGain(pk)) continue;
+
+                if (Server.LocalCollect(pk.Id))
+                {
+                    SetPickupVisual(pk.Id, false);
+                    Sfx.Play("pickup");
+                    Banner(LootLabel(pk), 1.1f);
+                }
+            }
+        }
+
+        private void ClientTryAutoCollect()
+        {
+            // Index loop — same enumerator-invalidation reason as the host.
+            for (int i = 0; i < Sim.Pickups.Count; i++)
+            {
+                var pk = Sim.Pickups[i];
+                if (!pk.Active) continue;
+                if (!InPickupRange(Local, pk)) continue;
+                if (!WouldGain(pk)) continue;
+
+                Net?.Send(Proto.PickupCollect(pk.Id));
+                SetSimPickupInactive(pk.Id);
+                SetPickupVisual(pk.Id, false);
+                Sfx.Play("pickup");
+                Banner(LootLabel(pk), 1.1f);
+            }
+        }
+
+        private void ClientOnPickupTaken(int pickupId, int playerId)
+        {
+            bool mine = playerId == MyId;
+            bool wasActive = false;
+            if (Sim != null)
+            {
+                int idx = Sim.Pickups.FindIndex(k => k.Id == pickupId);
+                if (idx >= 0)
+                {
+                    wasActive = Sim.Pickups[idx].Active;
+                    if (wasActive)
+                    {
+                        var pk = Sim.Pickups[idx];
+                        pk.Active = false;
+                        pk.RespawnIn = Rules.PickupRespawnSec;
+                        Sim.Pickups[idx] = pk;
+                    }
+                }
+            }
+            SetPickupVisual(pickupId, false);
+            if (mine && wasActive)
+            {
+                Sfx.Play("pickup");
+                int idx = Sim.Pickups.FindIndex(k => k.Id == pickupId);
+                if (idx >= 0) Banner(LootLabel(Sim.Pickups[idx]), 1.1f);
+            }
+        }
+
+        private void SetSimPickupInactive(int pickupId)
+        {
+            int idx = Sim.Pickups.FindIndex(k => k.Id == pickupId);
+            if (idx < 0) return;
+            var pk = Sim.Pickups[idx];
+            if (!pk.Active) return;
+            pk.Active = false;
+            pk.RespawnIn = Rules.PickupRespawnSec;
+            Sim.Pickups[idx] = pk;
+        }
+
+        private void RebuildPickupVisuals()
+        {
+            ClearPickupVisuals();
+            if (Sim == null) return;
+            foreach (var pk in Sim.Pickups) AddPickupVisual(pk);
+            RebuildStationVisuals();
+        }
+
+        /// <summary>Buy stations: plinth, post, glowing offer screen. Built
+        /// with the loot shapes so match restarts clean up the same way.</summary>
+        private void RebuildStationVisuals()
+        {
+            foreach (var go in _stationVisuals) if (go != null) Destroy(go);
+            _stationVisuals.Clear();
+            if (Sim == null) return;
+            foreach (var st in Sim.Stations)
+            {
+                var root = new GameObject("buystation_" + st.Id);
+                root.transform.SetParent(_pickupRoot, false);
+                root.transform.position = new Vector3(st.X, 0f, st.Z);
+                LootPart(root.transform, PrimitiveType.Cube, new Vector3(0f, 0.15f, 0f),
+                    new Vector3(1.2f, 0.3f, 1.2f), new Color(0.16f, 0.17f, 0.2f));
+                LootPart(root.transform, PrimitiveType.Cube, new Vector3(0f, 1f, 0f),
+                    new Vector3(0.7f, 1.4f, 0.7f), new Color(0.22f, 0.24f, 0.28f));
+                LootPart(root.transform, PrimitiveType.Cube, new Vector3(0f, 1.35f, 0.36f),
+                    new Vector3(0.56f, 0.5f, 0.06f), new Color(0.3f, 0.95f, 0.85f));
+                LootPart(root.transform, PrimitiveType.Cube, new Vector3(0f, 1.95f, 0f),
+                    new Vector3(0.9f, 0.12f, 0.9f), new Color(0.3f, 0.95f, 0.85f));
+                _stationVisuals.Add(root);
+            }
+        }
+
+        /// <summary>Create the visual for one pickup. Also used for crates
+        /// that arrive mid-match via the AirdropSpawned event.</summary>
+        private void AddPickupVisual(MatchSim.Pickup pk)
+        {
+            if (_pickupVisuals.ContainsKey(pk.Id)) return;
+            // Root carries the shared spin+bob from SyncPickupVisuals;
+            // children build the per-kind silhouette.
+            var root = new GameObject("loot_" + pk.Kind);
+            root.transform.SetParent(_pickupRoot, false);
+            root.transform.position = new Vector3(pk.X, pk.Y, pk.Z);
+            BuildLootShape(root.transform, pk);
+            _pickupVisuals[pk.Id] = root;
+        }
+
+        private void BuildLootShape(Transform root, MatchSim.Pickup pk)
+        {
+            if (pk.Airdrop) { BuildAirdropShape(root, pk); return; }
+            Color col = LootColor(pk);
+            switch (pk.Kind)
+            {
+                case LootKind.Weapon: // actual gun model, rarity-tinted
+                {
+                    var gun = PlayerVisual.BuildGunModel(
+                        pk.Gun != null ? pk.Gun.Base : WeaponId.Rifle,
+                        pk.Gun != null ? (byte)pk.Gun.Rarity : (byte)0,
+                        rarityTint: true);
+                    gun.transform.SetParent(root, false);
+                    gun.transform.localRotation = Quaternion.Euler(18f, 0f, 0f);
+                    gun.transform.localScale = Vector3.one * 1.8f;
+                    break;
+                }
+
+                case LootKind.Armor: // vest: body + shoulder yoke
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0f, 0f),
+                        new Vector3(0.62f, 0.55f, 0.34f), col);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.30f, 0f),
+                        new Vector3(0.68f, 0.16f, 0.38f), col * 0.75f);
+                    break;
+
+                case LootKind.Helmet: // dome + brim
+                    LootPart(root, PrimitiveType.Sphere, new Vector3(0f, 0.05f, 0f),
+                        new Vector3(0.5f, 0.44f, 0.5f), col);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, -0.08f, 0.14f),
+                        new Vector3(0.42f, 0.08f, 0.3f), col * 0.75f);
+                    break;
+
+                case LootKind.Grenade: // sphere + spoon knob
+                    LootPart(root, PrimitiveType.Sphere, new Vector3(0f, 0f, 0f),
+                        new Vector3(0.34f, 0.34f, 0.34f), col);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.19f, 0f),
+                        new Vector3(0.1f, 0.1f, 0.1f), new Color(0.25f, 0.25f, 0.25f));
+                    break;
+
+                case LootKind.Medkit:
+                case LootKind.Health: // box + white cross
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0f, 0f),
+                        new Vector3(0.52f, 0.4f, 0.38f), col);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.21f, 0f),
+                        new Vector3(0.3f, 0.05f, 0.1f), Color.white);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.21f, 0f),
+                        new Vector3(0.1f, 0.05f, 0.3f), Color.white);
+                    break;
+
+                case LootKind.Credits: // coin block
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0f, 0f),
+                        new Vector3(0.42f, 0.42f, 0.42f), col,
+                        Quaternion.Euler(20f, 0f, 0f));
+                    break;
+
+                default: // Ammo: box with a darker band
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0f, 0f),
+                        new Vector3(0.48f, 0.32f, 0.34f), col);
+                    LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0f, 0.18f),
+                        new Vector3(0.4f, 0.24f, 0.04f), col * 0.6f);
+                    break;
+            }
+        }
+
+        /// <summary>Supply crate: rarity-tinted box with a cargo band, plus a
+        /// parachute (canopy + four risers) that hides once it touches down.</summary>
+        private void BuildAirdropShape(Transform root, MatchSim.Pickup pk)
+        {
+            Color crate = LootColor(pk); // Epic purple / Legendary gold
+
+            // Crate body: box, mid band, lid latch.
+            LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.45f, 0f),
+                new Vector3(1.3f, 0.9f, 1.3f), crate);
+            LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.45f, 0f),
+                new Vector3(1.34f, 0.22f, 1.34f), crate * 0.45f);
+            LootPart(root, PrimitiveType.Cube, new Vector3(0f, 0.94f, 0f),
+                new Vector3(0.34f, 0.08f, 0.34f), new Color(0.14f, 0.14f, 0.15f));
+
+            // Parachute — child of the crate root so it rides the fall, and
+            // toggled off by SyncPickupVisuals the moment the crate lands.
+            var chute = new GameObject("chute");
+            chute.transform.SetParent(root, false);
+            LootPart(chute.transform, PrimitiveType.Sphere, new Vector3(0f, 3.1f, 0f),
+                new Vector3(3.2f, 1.2f, 3.2f), new Color(0.96f, 0.96f, 0.99f));
+            LootPart(chute.transform, PrimitiveType.Sphere, new Vector3(0f, 3.45f, 0f),
+                new Vector3(2.1f, 0.75f, 2.1f), crate * 0.85f);
+            for (int i = 0; i < 4; i++)
+            {
+                float sx = (i == 0 || i == 3) ? 1f : -1f;   // +x corners first
+                float sz = i < 2 ? 1f : -1f;
+                // Line from the crate's top corner to the canopy rim:
+                // midpoint + tilt of 26.4° off vertical, axis in the XZ plane.
+                var axis = new Vector3(sz * 0.7071f, 0f, -sx * 0.7071f);
+                LootPart(chute.transform, PrimitiveType.Cube,
+                    new Vector3(sx * 0.84f, 1.72f, sz * 0.84f),
+                    new Vector3(0.05f, 1.84f, 0.05f),
+                    new Color(0.84f, 0.84f, 0.88f),
+                    Quaternion.AngleAxis(26.4f, axis));
+            }
+            _chuteVisuals[pk.Id] = chute;
+        }
+
+        private static void LootPart(Transform root, PrimitiveType type, Vector3 pos,
+            Vector3 scale, Color c, Quaternion? rot = null)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            Destroy(go.GetComponent<Collider>()); // bullets pass through
+            go.transform.SetParent(root, false);
+            go.transform.localPosition = pos;
+            go.transform.localRotation = rot ?? Quaternion.identity;
+            go.transform.localScale = scale;
+            go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
+        }
+
+        /// <summary>Minimap + world color per loot kind (weapons tint by rarity).</summary>
+        public static Color LootColor(MatchSim.Pickup pk)
+        {
+            switch (pk.Kind)
+            {
+                case LootKind.Weapon:
+                    switch (pk.Gun?.Rarity ?? Rarity.Common)
+                    {
+                        case Rarity.Uncommon: return new Color(0.35f, 0.9f, 0.45f);
+                        case Rarity.Rare: return new Color(0.35f, 0.6f, 1f);
+                        case Rarity.Epic: return new Color(0.75f, 0.4f, 1f);
+                        case Rarity.Legendary: return new Color(1f, 0.6f, 0.15f);
+                        default: return new Color(0.9f, 0.9f, 0.9f);
+                    }
+                case LootKind.Armor: return new Color(0.3f, 0.8f, 0.95f);
+                case LootKind.Helmet: return new Color(0.6f, 0.75f, 0.9f);
+                case LootKind.Grenade: return new Color(0.45f, 0.95f, 0.4f);
+                case LootKind.Medkit: return new Color(1f, 0.45f, 0.55f);
+                case LootKind.Credits: return new Color(1f, 0.85f, 0.25f);
+                case LootKind.Health: return new Color(0.95f, 0.25f, 0.3f);
+                case LootKind.Ammo: return new Color(0.95f, 0.85f, 0.25f);
+                default: return Color.white;
+            }
+        }
+
+        /* ---------------- grenades (visuals) ---------------- */
+
+        private readonly Dictionary<int, GameObject> _grenadeVisuals =
+            new Dictionary<int, GameObject>();
+
+        /// <summary>Host: positions come from its own sim each frame.
+        /// Client: rebuilt from snapshots.</summary>
+        private void SyncGrenadeVisualsFromSim()
+        {
+            if (Sim == null) return;
+            _snapGrenades.Clear();
+            foreach (var g in Sim.Grenades)
+                _snapGrenades.Add(new Proto.SnapGrenade
+                { Id = g.Id, X = g.X, Y = g.Y, Z = g.Z });
+            SyncGrenadeVisuals(_snapGrenades);
+        }
+
+        private readonly List<Proto.SnapGrenade> _snapGrenades =
+            new List<Proto.SnapGrenade>();
+
+        private void SyncGrenadeVisuals(List<Proto.SnapGrenade> list)
+        {
+            // Remove grenades that are gone (exploded).
+            if (_grenadeVisuals.Count > 0)
+            {
+                var stale = new List<int>();
+                foreach (var kv in _grenadeVisuals)
+                {
+                    bool live = false;
+                    foreach (var g in list) if (g.Id == kv.Key) { live = true; break; }
+                    if (!live) stale.Add(kv.Key);
+                }
+                foreach (var id in stale)
+                {
+                    if (_grenadeVisuals[id] != null) Destroy(_grenadeVisuals[id]);
+                    _grenadeVisuals.Remove(id);
+                }
+            }
+
+            foreach (var g in list)
+            {
+                if (!_grenadeVisuals.TryGetValue(g.Id, out var go) || go == null)
+                {
+                    go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    Destroy(go.GetComponent<Collider>());
+                    go.name = "grenade";
+                    go.transform.SetParent(_pickupRoot, false);
+                    go.transform.localScale = new Vector3(0.28f, 0.28f, 0.28f);
+                    go.GetComponent<Renderer>().sharedMaterial =
+                        Fx.Std(new Color(0.2f, 0.25f, 0.2f));
+                    _grenadeVisuals[g.Id] = go;
+                }
+                go.transform.position = new Vector3(g.X, g.Y, g.Z);
+            }
+        }
+
+        /// <summary>Expanding + fading sphere at the blast point.</summary>
+        private void SpawnBoom(Vector3 pos)
+        {
+            Sfx.PlayAt("explosion", pos, 1f);
+            var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Destroy(go.GetComponent<Collider>());
+            go.name = "boom";
+            go.transform.position = pos;
+            go.transform.localScale = Vector3.one * 1.5f;
+            go.GetComponent<Renderer>().sharedMaterial =
+                Fx.Std(new Color(1f, 0.65f, 0.2f));
+            var b = go.AddComponent<FxBubble>();
+            b.Life = 0.4f;
+            b.MaxScale = Rules.GrenadeRadius * 1.4f;
+            b.Color = new Color(1f, 0.5f, 0.15f);
+            if (Local != null && Vector3.Distance(Local.transform.position, pos) < 6f)
+                DamageFlash = Mathf.Max(DamageFlash, 0.4f);
+        }
+
+        private void ClearGrenadeVisuals()
+        {
+            foreach (var go in _grenadeVisuals.Values) if (go != null) Destroy(go);
+            _grenadeVisuals.Clear();
+        }
+
+        private void SyncPickupVisuals()
+        {
+            if (Sim == null) return;
+            foreach (var pk in Sim.Pickups)
+            {
+                if (_pickupVisuals.TryGetValue(pk.Id, out var go) && go != null)
+                {
+                    // Falling crates are visible too — they're the whole
+                    // point of watching the sky.
+                    bool visible = pk.Active || pk.Falling;
+                    if (go.activeSelf != visible) go.SetActive(visible);
+                    if (!visible) continue;
+
+                    // Parachute only exists while the crate is airborne.
+                    if (_chuteVisuals.TryGetValue(pk.Id, out var chute)
+                        && chute != null && chute.activeSelf != pk.Falling)
+                        chute.SetActive(pk.Falling);
+
+                    if (pk.Falling)
+                    {
+                        // Follow the fall exactly — no bob, no spin.
+                        go.transform.position = new Vector3(pk.X, pk.Y, pk.Z);
+                    }
+                    else
+                    {
+                        go.transform.Rotate(0f, 60f * Time.deltaTime, 0f, Space.World);
+                        go.transform.position = new Vector3(pk.X,
+                            pk.Y + Mathf.Sin(Time.time * 3f + pk.Id) * 0.12f, pk.Z);
+                    }
+                }
+            }
+        }
+
+        private void SetPickupVisual(int id, bool active)
+        {
+            if (_pickupVisuals.TryGetValue(id, out var go) && go != null)
+                go.SetActive(active);
+        }
+
+        private void ClearPickupVisuals()
+        {
+            foreach (var go in _pickupVisuals.Values) if (go != null) Destroy(go);
+            _pickupVisuals.Clear();
+            foreach (var go in _chuteVisuals.Values) if (go != null) Destroy(go);
+            _chuteVisuals.Clear();
+        }
+
+        /* ================================================================
+         *  Small helpers
+         * ================================================================ */
+
+        public void StartMatchAsHost()
+        {
+            if (Mode == AppMode.Host && Sim != null && Sim.CanStart)
+            {
+                Sim.StartCountdown();
+                Sfx.Play("click");
+            }
+        }
+
+        public void Banner(string text, float seconds)
+        {
+            BannerText = text;
+            BannerUntil = Time.time + seconds;
+        }
+
+        public void AddKillFeed(string line)
+        {
+            KillFeed.Add(new KeyValuePair<float, string>(Time.time, line));
+            if (KillFeed.Count > 5) KillFeed.RemoveAt(0);
+        }
+
+        private void PruneKillFeed()
+        {
+            for (int i = KillFeed.Count - 1; i >= 0; i--)
+                if (Time.time - KillFeed[i].Key > 6f) KillFeed.RemoveAt(i);
+        }
+
+        public string NameOf(int id)
+        {
+            if (id < 0) return "ZONE";
+            if (id == MyId) return PlayerName;
+            if (Remotes.TryGetValue(id, out var v)) return v.PlayerName;
+            if (Mode == AppMode.Host && Sim != null)
+            {
+                var p = Sim.Find(id);
+                if (p != null) return p.Name;
+            }
+            return "?";
+        }
+    }
+}

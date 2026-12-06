@@ -1,0 +1,411 @@
+using UnityEngine;
+using LastRing.Core;
+
+namespace LastRing.Unity
+{
+    /// <summary>Layout of the touch controls, in GUI-design units (a virtual
+    /// 1280-wide landscape canvas). Both the input hit-testing and the OnGUI
+    /// drawing read these so visuals and logic always agree.</summary>
+    public static class HudLayout
+    {
+        public static float Scale = 1f;   // screen px → GUI units
+        public static float W = 1280f;    // GUI canvas size
+        public static float H = 720f;
+
+        // Top-left of the safe canvas in screen px (0,0 on desktop or any
+        // screen without a notch). The GUI matrix translates here so nothing
+        // renders under a phone's notch / rounded corners, and PxToGui
+        // subtracts it so touch hit-tests land on the same pixels.
+        public static Vector2 SafeOriginPx;
+
+        public static void Update()
+        {
+            Scale = Mathf.Max(0.55f, Screen.width / 1280f);
+            var sa = Screen.safeArea;
+            SafeOriginPx = new Vector2(sa.xMin, Screen.height - sa.yMax);
+            W = sa.width / Scale;
+            H = sa.height / Scale;
+        }
+
+        /// <summary>Screen px (Unity: origin bottom-left) → GUI units
+        /// (origin = top-left of the safe canvas, y grows down). Every touch
+        /// hit-test and screen-space projection must go through this —
+        /// screen space and GUI space disagree about the Y direction.</summary>
+        public static Vector2 PxToGui(Vector2 px) =>
+            new Vector2((px.x - SafeOriginPx.x) / Scale,
+                        (Screen.height - SafeOriginPx.y - px.y) / Scale);
+
+        // Touch buttons (bottom-right cluster).
+        public static readonly Vector2 FireCenter = new Vector2(-150f, -160f); // from bottom-right
+        public const float FireR = 76f;
+        public static readonly Vector2 JumpCenter = new Vector2(-320f, -95f);
+        public const float JumpR = 52f;
+        public static readonly Vector2 ReloadCenter = new Vector2(-310f, -255f);
+        public const float ReloadR = 48f;
+        public static readonly Vector2 SwitchCenter = new Vector2(-150f, -350f);
+        public const float SwitchR = 48f;
+        public static readonly Vector2 GrenadeCenter = new Vector2(-470f, -170f);
+        public const float GrenadeR = 48f;
+        public static readonly Vector2 MedkitCenter = new Vector2(-460f, -320f);
+        public const float MedkitR = 48f;
+        public static readonly Vector2 ReviveCenter = new Vector2(-310f, -425f);
+        public const float ReviveR = 54f;
+        public static readonly Vector2 EnterCenter = new Vector2(-475f, -432f);
+        public const float EnterR = 54f;
+        public static readonly Vector2 AbilityCenter = new Vector2(-485f, -55f);
+        public const float AbilityR = 50f;
+
+        public static Vector2 FirePos => new Vector2(W + FireCenter.x, H + FireCenter.y);
+        public static Vector2 JumpPos => new Vector2(W + JumpCenter.x, H + JumpCenter.y);
+        public static Vector2 ReloadPos => new Vector2(W + ReloadCenter.x, H + ReloadCenter.y);
+        public static Vector2 SwitchPos => new Vector2(W + SwitchCenter.x, H + SwitchCenter.y);
+        public static Vector2 GrenadePos => new Vector2(W + GrenadeCenter.x, H + GrenadeCenter.y);
+        public static Vector2 MedkitPos => new Vector2(W + MedkitCenter.x, H + MedkitCenter.y);
+        public static Vector2 RevivePos => new Vector2(W + ReviveCenter.x, H + ReviveCenter.y);
+        public static Vector2 EnterPos => new Vector2(W + EnterCenter.x, H + EnterCenter.y);
+        public static Vector2 AbilityPos => new Vector2(W + AbilityCenter.x, H + AbilityCenter.y);
+
+        /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
+        public static bool OnButton(Vector2 gui)
+        {
+            return (gui - FirePos).sqrMagnitude <= FireR * FireR
+                || (gui - JumpPos).sqrMagnitude <= JumpR * JumpR
+                || (gui - ReloadPos).sqrMagnitude <= ReloadR * ReloadR
+                || (gui - SwitchPos).sqrMagnitude <= SwitchR * SwitchR
+                || (gui - GrenadePos).sqrMagnitude <= GrenadeR * GrenadeR
+                || (gui - MedkitPos).sqrMagnitude <= MedkitR * MedkitR
+                || (gui - RevivePos).sqrMagnitude <= ReviveR * ReviveR
+                || (gui - EnterPos).sqrMagnitude <= EnterR * EnterR
+                || (gui - AbilityPos).sqrMagnitude <= AbilityR * AbilityR;
+        }
+
+        // Movement stick zone: left 45% of the screen, below 35% from top.
+        public static float MoveZoneMaxX => W * 0.45f;
+        public static float MoveZoneMinY => H * 0.35f;
+        public const float MoveRadius = 96f;
+
+        // Buy-station menu: left column under the minimap. Rows are
+        // hit-tested in InputManager (never IMGUI buttons) so a tap can't
+        // both buy and start the movement stick.
+        public const float BuyPanelX = 16f;
+        public const float BuyPanelY = 200f;
+        public const float BuyRowW = 250f;
+        public const float BuyRowH = 44f;
+        public const float BuyRowGap = 6f;
+
+        public static Rect BuyRowRect(int i) =>
+            new Rect(BuyPanelX, BuyPanelY + i * (BuyRowH + BuyRowGap), BuyRowW, BuyRowH);
+
+        /// <summary>True when a GUI-space point sits on one of the buy rows.</summary>
+        public static bool TryBuyRow(Vector2 gui, out int index)
+        {
+            for (int i = 0; i < Rules.BuyOffers.Length; i++)
+                if (BuyRowRect(i).Contains(gui)) { index = i; return true; }
+            index = -1;
+            return false;
+        }
+    }
+
+    /// <summary>Unified input: twin-stick touch controls on mobile, WASD + mouse
+    /// on desktop. Sampled once per frame from GameManager.Update.</summary>
+    public static class InputManager
+    {
+        // Movement stick visuals (GUI units) for HUD drawing.
+        public static bool MoveActive;
+        public static Vector2 MoveOriginGui;
+        public static Vector2 MoveKnobGui;
+        public static Vector2 Move;            // final -1..1 (y+ = forward)
+
+        public static Vector2 LookDelta;       // degrees this frame
+
+        public static bool FireHeld;
+        public static bool JumpQueued;
+        public static bool ReloadQueued;
+        public static bool SwitchQueued;
+        public static bool GrenadeQueued;
+        public static bool MedkitQueued;
+        public static bool ReviveQueued;   // F key / contextual REVIVE button
+        public static bool EnterQueued;    // E key / contextual ENTER-EXIT button
+        public static int BuyQueued = -1;  // Alpha1-5 / menu row → offer index
+        public static bool BuyMenuOpen;    // last frame: hint found a station
+        public static bool AbilityQueued;  // C key / ability button press
+        public static bool Sprint;
+
+        public static bool TouchMode;
+        public static bool TouchForced;        // F1: pin the mobile HUD on desktop
+        public static bool InputSuppressed;    // pause overlay open
+
+        public static float MouseSensitivity = 0.20f;
+        public static float TouchSensitivity = 0.14f;
+
+        private static int _moveTouchId = -1;
+        private static int _lookTouchId = -1;
+        private static bool _synthDown;   // F1 preview: mouse button currently "touching"
+
+        /// <summary>The one touch shape the hit-test loop consumes — real
+        /// fingers and the F1 mouse preview both map into it, so the preview
+        /// exercises the exact same code path a phone would.</summary>
+        private struct MiniTouch
+        {
+            public int fingerId;
+            public Vector2 position;
+            public TouchPhase phase;
+        }
+        private static Vector2 _moveOriginPx;
+        private static Vector2 _lookLastPx;
+
+        public static void ResetAll()
+        {
+            MoveActive = false;
+            Move = Vector2.zero;
+            LookDelta = Vector2.zero;
+            FireHeld = false;
+            JumpQueued = false;
+            ReloadQueued = false;
+            SwitchQueued = false;
+            GrenadeQueued = false;
+            MedkitQueued = false;
+            ReviveQueued = false;
+            EnterQueued = false;
+            BuyQueued = -1;
+            AbilityQueued = false;
+            _moveTouchId = -1;
+            _lookTouchId = -1;
+            _synthDown = false;
+        }
+
+        public static void Sample()
+        {
+            HudLayout.Update();
+
+            // F1 previews the mobile HUD on desktop (Phase E QA): forces the
+            // touch layout on until pressed again — the auto-revert below
+            // respects the flag so mouse movement doesn't instantly undo it.
+            if (Input.GetKeyDown(KeyCode.F1))
+            {
+                TouchForced = !TouchForced;
+                TouchMode = TouchForced;
+            }
+
+            // Touch switches to the mobile layout (desktop touch screens and
+            // editors can test it); real mouse/keyboard input switches back,
+            // so a touch-laptop never gets stuck in one scheme. Touch wins
+            // while a finger is down, and phones keep touch mode for good —
+            // they have no mouse to fall back to.
+            if (Input.touchCount > 0) TouchMode = true;
+            else if (!TouchForced && TouchMode && !Application.isMobilePlatform &&
+                     (Input.anyKey ||
+                      Mathf.Abs(Input.GetAxis("Mouse X")) > 0.01f ||
+                      Mathf.Abs(Input.GetAxis("Mouse Y")) > 0.01f))
+                TouchMode = false;
+
+            LookDelta = Vector2.zero;
+            if (InputSuppressed)
+            {
+                Move = Vector2.zero;
+                MoveActive = false;
+                FireHeld = false;
+                JumpQueued = ReloadQueued = SwitchQueued = false;
+                GrenadeQueued = MedkitQueued = ReviveQueued = EnterQueued = false;
+                BuyQueued = -1;
+                AbilityQueued = false;
+                return;
+            }
+
+            if (TouchMode) SampleTouch();
+            else SampleDesktop();
+        }
+
+        private static void SampleDesktop()
+        {
+            float ix = 0f, iz = 0f;
+            if (Input.GetKey(KeyCode.W)) iz += 1f;
+            if (Input.GetKey(KeyCode.S)) iz -= 1f;
+            if (Input.GetKey(KeyCode.D)) ix += 1f;
+            if (Input.GetKey(KeyCode.A)) ix -= 1f;
+            Move = new Vector2(ix, iz);
+            if (Move.sqrMagnitude > 1f) Move.Normalize();
+
+            bool locked = Cursor.lockState == CursorLockMode.Locked;
+            if (locked)
+            {
+                LookDelta = new Vector2(Input.GetAxis("Mouse X") * MouseSensitivity * 10f,
+                                        -Input.GetAxis("Mouse Y") * MouseSensitivity * 10f);
+                FireHeld = Input.GetMouseButton(0);
+            }
+            else FireHeld = false;
+
+            if (Input.GetKeyDown(KeyCode.Space)) JumpQueued = true;
+            if (Input.GetKeyDown(KeyCode.R)) ReloadQueued = true;
+            if (Input.GetKeyDown(KeyCode.Q)) SwitchQueued = true;
+            if (Input.GetKeyDown(KeyCode.G)) GrenadeQueued = true;
+            if (Input.GetKeyDown(KeyCode.H)) MedkitQueued = true;
+            if (Input.GetKeyDown(KeyCode.F)) ReviveQueued = true;
+            if (Input.GetKeyDown(KeyCode.E)) EnterQueued = true;
+            if (Input.GetKeyDown(KeyCode.C)) AbilityQueued = true; // class ability
+            // Buy menu: keys 1-5 map straight into the offers array.
+            for (int i = 0; i < Rules.BuyOffers.Length; i++)
+                if (Input.GetKeyDown(KeyCode.Alpha1 + i)) BuyQueued = i;
+            Sprint = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (Sprint && Move.magnitude > 0.9f) { /* sprint while moving */ }
+        }
+
+        private static void SampleTouch()
+        {
+            bool fire = false;
+
+            // With F1 forcing the mobile layout on desktop, the mouse stands
+            // in for a single finger (fingerId -99) so the touch HUD can be
+            // click-tested without a phone — everything below then runs the
+            // exact same hit-test path a real finger would.
+            int realTouches = Input.touchCount;
+            bool synth = realTouches == 0 && TouchForced;
+            int total = synth ? 1 : realTouches;
+
+            for (int i = 0; i < total; i++)
+            {
+                MiniTouch t;
+                if (synth)
+                {
+                    bool down = Input.GetMouseButtonDown(0);
+                    bool held = Input.GetMouseButton(0);
+                    if (down) _synthDown = true;
+                    if (!down && !held && !_synthDown) continue;
+                    TouchPhase ph = down ? TouchPhase.Began
+                                  : held ? TouchPhase.Moved
+                                  : TouchPhase.Ended;
+                    if (ph == TouchPhase.Ended) _synthDown = false;
+                    t = new MiniTouch
+                    {
+                        fingerId = -99,
+                        position = Input.mousePosition,
+                        phase = ph
+                    };
+                }
+                else
+                {
+                    var r = Input.GetTouch(i);
+                    t = new MiniTouch
+                    {
+                        fingerId = r.fingerId,
+                        position = r.position,
+                        phase = r.phase
+                    };
+                }
+
+                Vector2 gui = HudLayout.PxToGui(t.position);
+
+                if (t.phase == TouchPhase.Began)
+                {
+                    // Buy rows come first: a tap on the menu must never
+                    // fall through into the movement stick or look drag.
+                    if (BuyMenuOpen && HudLayout.TryBuyRow(gui, out int buyIdx))
+                    {
+                        BuyQueued = buyIdx;
+                        continue;
+                    }
+
+                    if (HudLayout.OnButton(gui))
+                    {
+                        if ((gui - HudLayout.FirePos).sqrMagnitude <= HudLayout.FireR * HudLayout.FireR)
+                            fire = true;
+                        else if ((gui - HudLayout.JumpPos).sqrMagnitude <= HudLayout.JumpR * HudLayout.JumpR)
+                            JumpQueued = true;
+                        else if ((gui - HudLayout.ReloadPos).sqrMagnitude <= HudLayout.ReloadR * HudLayout.ReloadR)
+                            ReloadQueued = true;
+                        else if ((gui - HudLayout.SwitchPos).sqrMagnitude <= HudLayout.SwitchR * HudLayout.SwitchR)
+                            SwitchQueued = true;
+                        else if ((gui - HudLayout.GrenadePos).sqrMagnitude <= HudLayout.GrenadeR * HudLayout.GrenadeR)
+                            GrenadeQueued = true;
+                        else if ((gui - HudLayout.MedkitPos).sqrMagnitude <= HudLayout.MedkitR * HudLayout.MedkitR)
+                            MedkitQueued = true;
+                        else if ((gui - HudLayout.RevivePos).sqrMagnitude <= HudLayout.ReviveR * HudLayout.ReviveR)
+                            ReviveQueued = true;
+                        else if ((gui - HudLayout.EnterPos).sqrMagnitude <= HudLayout.EnterR * HudLayout.EnterR)
+                            EnterQueued = true;
+                        else if ((gui - HudLayout.AbilityPos).sqrMagnitude <= HudLayout.AbilityR * HudLayout.AbilityR)
+                            AbilityQueued = true;
+                        continue;
+                    }
+
+                    if (gui.x < HudLayout.MoveZoneMaxX && gui.y > HudLayout.MoveZoneMinY && _moveTouchId < 0)
+                    {
+                        _moveTouchId = t.fingerId;
+                        _moveOriginPx = t.position;
+                    }
+                    else if (gui.x >= HudLayout.MoveZoneMaxX && _lookTouchId < 0)
+                    {
+                        _lookTouchId = t.fingerId;
+                        _lookLastPx = t.position;
+                    }
+                }
+                else if (t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary)
+                {
+                    if (t.fingerId == _moveTouchId)
+                    {
+                        // Screen Δy points up, GUI y points down — flip so the
+                        // knob rises above the origin on an upward drag and
+                        // forward reads as +Move.y (same as W on desktop).
+                        Vector2 delta = new Vector2(t.position.x - _moveOriginPx.x,
+                                                    _moveOriginPx.y - t.position.y)
+                                        / HudLayout.Scale;
+                        Vector2 clamped = Vector2.ClampMagnitude(delta, HudLayout.MoveRadius);
+                        Vector2 origin = HudLayout.PxToGui(_moveOriginPx);
+                        InputManager.MoveActive = true;
+                        MoveOriginGui = origin;
+                        MoveKnobGui = origin + clamped;
+                        Move = new Vector2(clamped.x / HudLayout.MoveRadius,
+                                           -clamped.y / HudLayout.MoveRadius);
+                        if (t.phase == TouchPhase.Moved) { /* knob follows */ }
+                    }
+                    else if (t.fingerId == _lookTouchId)
+                    {
+                        // Same Y flip as the stick: finger up must read as a
+                        // negative LookDelta (look up), matching the mouse.
+                        Vector2 deltaGui = new Vector2(t.position.x - _lookLastPx.x,
+                                                       _lookLastPx.y - t.position.y)
+                                           / HudLayout.Scale;
+                        _lookLastPx = t.position;
+                        LookDelta += deltaGui * TouchSensitivity * 10f;
+                    }
+
+                    // A touch that began on the FIRE button and stays there keeps firing.
+                    if (HudLayout.OnButton(HudLayout.PxToGui(t.position)) &&
+                        (HudLayout.PxToGui(t.position) - HudLayout.FirePos).sqrMagnitude <= HudLayout.FireR * HudLayout.FireR)
+                        fire = true;
+                }
+                else if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
+                {
+                    if (t.fingerId == _moveTouchId)
+                    {
+                        _moveTouchId = -1;
+                        MoveActive = false;
+                        Move = Vector2.zero;
+                        MoveOriginGui = MoveKnobGui = Vector2.zero;
+                    }
+                    if (t.fingerId == _lookTouchId) _lookTouchId = -1;
+                }
+            }
+
+            // Any touch currently inside the fire circle holds the trigger
+            // (covers the case where the Began frame was consumed above).
+            if (!fire)
+            {
+                for (int i = 0; i < Input.touchCount; i++)
+                {
+                    var t = Input.GetTouch(i);
+                    if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) continue;
+                    Vector2 gui = HudLayout.PxToGui(t.position);
+                    if ((gui - HudLayout.FirePos).sqrMagnitude <= HudLayout.FireR * HudLayout.FireR)
+                    {
+                        fire = true;
+                        break;
+                    }
+                }
+            }
+
+            FireHeld = fire;
+            Sprint = Move.magnitude > 0.92f;
+        }
+    }
+}

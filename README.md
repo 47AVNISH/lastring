@@ -1,0 +1,199 @@
+# LastRing
+
+A **4v4 battle royale for phones and PCs over local WiFi** — no internet, no
+servers, no accounts. One player hosts, everyone on the same network joins,
+two teams of four fight across a shrinking-zone arena.
+
+Built with **Unity 6** + a pure-C# game core that runs headless (the whole
+match simulation is unit-tested with `dotnet`).
+
+```
+royale/
+├── Assets/
+│   ├── Scripts/
+│   │   ├── Core/          # pure C# — weapons, zone, match rules, protocol
+│   │   └── Unity/         # third-person controller, touch input, LAN sockets, HUD
+│   │       └── Net/       # TCP game socket + UDP LAN discovery
+│   ├── Editor/SceneBuilder.cs   # generates the scene + player settings
+│   └── Scenes/Main.unity        # generated (empty — everything is code-built)
+├── tests/                 # dotnet test runner for the game core
+├── Packages/manifest.json
+└── ProjectSettings/
+```
+
+## Play it (editor)
+
+1. Install **Unity 6** (6000.3.x) via Unity Hub.
+2. **Open the project**: Unity Hub → *Add* → select this `royale` folder.
+3. Open `Assets/Scenes/Main.unity` and press **Play**.
+4. One player clicks **HOST GAME**, everyone else clicks the room that appears
+   (or joins by IP). The host presses **START MATCH** once each team has a
+   player.
+
+The game bootstraps itself even in an empty scene — the camera, lighting,
+arena and UI are all created from code.
+
+## Controls
+
+| Action | Desktop | Touch |
+|---|---|---|
+| Move | WASD | left-side virtual stick |
+| Look | mouse | drag on the right half |
+| Fire | left mouse | FIRE button |
+| Jump | Space | JUMP |
+| Reload | R | R |
+| Swap weapon slot | Q | SWAP |
+| Grenade | G | G button |
+| Medkit | H | M button |
+| Revive a downed teammate | F | REVIVE button |
+| Class ability | C | ABILITY button |
+| Enter / exit vehicle | E | ENTER |
+| Drive (first seat = wheel) | WASD | left stick |
+| Sprint | Shift | push the stick to the edge |
+| Pause / menu | Esc | II button |
+| Preview the touch layout | F1 | — |
+
+## Build for phones (same WiFi)
+
+1. Install the **Android Build Support** module first (Unity Hub → *Installs* →
+   select Unity 6 → *Add Modules*), then *File → Build Settings* → pick
+   **Android** (or iOS) → *Switch Platform*.
+2. Connect the phone, *Build And Run* (Android needs the usual SDK/NDK setup
+   in *Preferences → External Tools*; iOS needs a Mac — Xcode).
+3. Everyone connects to the **same WiFi**. The host's game appears in the join
+   list automatically; if your network blocks broadcasts, type the host's IP
+   (shown while hosting) into *Join by IP*.
+4. Windows firewall: allow Unity/player traffic on first run — LAN discovery
+   uses **UDP 47778**, the game runs on **TCP 47777**.
+
+Landscape orientation is preconfigured. Everything (arena, soldiers, weapons,
+sounds, UI) is generated at runtime — the build has no asset bundles to ship.
+The art is fully procedural: primitive-built soldiers with a walk cycle and
+hit flashes, per-weapon gun models with rarity accents and muzzle flashes,
+palette-varied buildings with windows/doors, a seeded mottled ground texture,
+shaped loot pickups that spin/bob over the ground, and boxy palette-varied
+cars whose bodies lean into turns and darken as their hull takes damage.
+
+## Game rules
+
+* 4v4, first team wiped out loses; if time or the zone runs out, the team with
+  more survivors wins (ties broken by fewer deaths).
+* The zone shrinks in phases — hold, close, hold, close — and burns anyone
+  outside it.
+* Weapons: **Rifle** (full-auto), **Shotgun** (8-pellet burst), **Pistol**
+  (semi-auto, hard-hitting) in **two swappable slots** — loot fills the free
+  slot, Q/SWAP toggles.
+* **CODM-style loot** respawns across the map: weapons roll a **rarity**
+  (common → legendary, scaling damage/mag/spread) plus **attachments**
+  (scope, grip, stock, extended mag…), and there are level 1–3 **vests**
+  (absorb damage until they break) and **helmets** (blunt headshots),
+  **grenades** (thrown with falloff damage), **medkits** (2.2 s channel,
+  cancelled by moving or taking damage) and **credits**.
+* **DBNO knockdowns & revives**: lethal *player* damage drops you to your
+  knees instead of eliminating you — you bleed out in 20 s unless a
+  teammate channels a **5 s revive** next to you (moving, taking damage or
+  walking out of range breaks the channel; you come back with 50 HP).
+  Any damage while downed finishes you, and the zone is instantly lethal
+  to a downed player. Downed players can only crawl; shooting, reloading,
+  swapping, throwing, healing and looting are all blocked. The knocker
+  gets the elimination credit on a bleed-out.
+* **Vehicles**: five seeded 4-seat hulls (600 HP) are parked around the map —
+  walk up and press **E / ENTER** to take the first free seat (seat 1 is the
+  wheel: WASD / the left stick steers and throttles, forward and reverse).
+  Mounted players can't shoot, throw, heal, revive or loot, so a ride is a
+  trade-off. The hull is a target for everyone: at 0 HP it explodes, ejects
+  every rider for 55 blast damage and stays as a burnt wreck, and a moving
+  hull rams anyone it runs over (up to 40 damage).
+* **Airdrops**: at 1:00 and then every 1:30 a crate parachutes into the
+  circle — everyone sees **AIRDROP INCOMING** and the falling crate shows on
+  the minimap. It can't be looted until it touches down, and it never
+  respawns once taken. Inside is a guaranteed **Epic or Legendary gun** with
+  attachments; the landing spot is seeded, inside the zone and clear of
+  buildings, so both teams race for the same drop.
+* **Buy stations**: three seeded terminals (cyan dots on the minimap) serve
+  a fixed five-item menu — **VEST MK II $75, HELMET MK II $50,
+  MEDKIT $40, FRAG GRENADE $30, EPIC GUN $150**. Stand within 3.5 m and the
+  panel opens (keys **1-5** on desktop, tap the rows on touch); the host
+  validates station, reach, credits and caps on every purchase, and each
+  elimination pays **50 credits** toward the shop.
+* **Classes**: pick one of four before the match starts — **FIELD MEDIC**
+  (RESTORE: instant +40 HP, +30 HP to allies within 6 m), **SCOUT** (REVEAL:
+  tags every enemy within 25 m on the friendly minimaps for 6 s), **BREACHER**
+  (OVERCHARGE: your damage ×1.5 for 6 s, bullets and vehicles alike) and
+  **SPRINTER** (SLIPSTREAM: +35 % move speed for 6 s). Each has a 40–45 s
+  cooldown shown on the HUD chip (tap it, or press **C** on desktop); abilities
+  need a live, un-downed, un-seated player to fire.
+* Respawns are on a timer during the match; the zone decides stalemates.
+* **Mobile UX pass**: landscape-only (both ways — flipping the phone is fine),
+  a notch-safe canvas (`Screen.safeArea` shifts both the HUD and the touch
+  hit-tests together), and touch input aligned with desktop (dragging the stick
+  or the camera up means *up* — the axes share one screen→GUI conversion).
+  On desktop, **F1** previews the full touch HUD with clickable buttons, so
+  the mobile layout can be tested without a phone.
+
+## Architecture
+
+* **`Assets/Scripts/Core`** — engine-agnostic game logic (deterministic RNG,
+  binary protocol, zone simulation, match rules). No `UnityEngine` reference,
+  so it compiles and runs under plain .NET.
+* **`Assets/Scripts/Unity`** — thin presentation layer: third-person
+  CharacterController, twin-stick touch input, snapshot interpolation for
+  remote players, procedural arena, IMGUI HUD + minimap.
+* **`Net/`** — host-authoritative TCP (length-prefixed binary frames,
+  `Proto`), UDP broadcast room discovery. The host runs the simulation at
+  50 Hz and streams 20 Hz snapshots; clients predict their own movement and
+  run a deterministic copy of the zone.
+
+### Test the core
+
+```powershell
+cd tests
+dotnet run
+```
+
+45 tests cover the RNG, the wire protocol (including stream reassembly),
+the shrinking zone, damage/respawn/pickup rules, the loot system (rarity,
+attachments, armor/helmet damage rules, grenades, medkit channels, weapon
+slots), DBNO knockdowns/revives (bleed-out credit, channel cancels, downed
+action guards, snapshot/event round-trips), vehicles (seeded spawn clear of
+solids, seat mounting and validation, driving/steering/reverse, ram damage
+and cooldown, shooting hulls by negative hit id → wreck + eject + blast,
+downed-rider seat self-heal, mounted action guards), airdrops (schedule
+timing, in-zone/solid-free placement, fall → land → collectible, Epic+
+payload, no respawn, event round-trips), buy stations (deterministic
+placement, reach/state/credit/cap gates, all five offers, kill-credit
+funding, message/event round-trips), classes (lobby pick gating, ability
+cooldown/effect rules — healing, reveal, overcharge, slipstream — plus snapshot
+and event round-trips) and a full simulated 4v4 match to completion.
+
+### Compile check (no Unity license needed)
+
+```powershell
+cd tools/compile-check
+dotnet build
+```
+
+Compiles **every script under `Assets/` against the real Unity reference
+assemblies** of the installed editor — catches API mismatches without opening
+Unity or activating a license.
+
+Alternatively, with a licensed editor, regenerate the scene + validate:
+
+```powershell
+& "C:\Program Files\Unity\Hub\Editor\6000.3.10f1\Editor\Unity.exe" -batchmode -nographics -quit `
+  -projectPath (Resolve-Path .) -executeMethod LastRing.EditorTools.SceneBuilder.BatchCheck `
+  -logFile build_check.log
+```
+
+Exits non-zero if any script fails to compile, and regenerates
+`Assets/Scenes/Main.unity` (also available as *LastRing → Create Main Scene*
+in the editor menu).
+
+## Troubleshooting
+
+* **Room doesn't appear** — check both devices are on the same WiFi, some
+  routers isolate clients (disable "AP/client isolation" or "guest network").
+  Use *Join by IP* with the address shown on the host.
+* **Join fails immediately** — a match may be running (joining mid-match is
+  refused); wait for the lobby.
+* **Firewall prompt** — allow it, or discovery/joins will time out.

@@ -1,0 +1,497 @@
+using System.Collections.Generic;
+using UnityEngine;
+using LastRing.Core;
+
+namespace LastRing.Unity
+{
+    /// <summary>Visual representation of one player: a chunky low-poly soldier
+    /// built from primitives — team helmet/vest, swinging arms and legs (walk
+    /// cycle driven by actual motion), a per-weapon gun model with rarity
+    /// accent, and a muzzle flash. Remote players are driven by an
+    /// interpolation buffer of snapshots; the local player follows its own
+    /// CharacterController.</summary>
+    public sealed class PlayerVisual : MonoBehaviour
+    {
+        public int Id;
+        public string PlayerName = "";
+        public Team Team;
+        public bool IsLocal;
+
+        public float Hp = Rules.PlayerMaxHp;
+        public bool Alive = true;
+        public WeaponId Weapon = WeaponId.Rifle;
+        public byte WeaponRarity;          // rarity of the ACTIVE gun (accent colour)
+        public int Ammo;
+        public float FireCooldown;
+        public int RespawnSec = -1;
+        public byte Flags;
+
+        // DBNO — knocked down but alive (bleeding out until revived).
+        public bool Downed;
+        public byte BleedPct;           // % of bleed time left
+        public byte RevivePct;          // % revive channel done
+        public byte ClassId;            // PlayerClass (v7, from snapshots)
+        public float AbilityCd;         // seconds of cooldown left
+        public float AbilityT;          // seconds of active effect left
+
+        public Transform GunPivot;         // tilts with aim pitch (GameManager writes this)
+
+        private Transform _mesh;           // container — whole soldier hides while dead
+        private Transform _legL, _legR, _armL, _armR;
+        private GameObject _gunModel;
+        private GameObject _muzzle;
+        private float _muzzleT;
+        private WeaponId _builtWeapon = WeaponId.None;
+        private byte _builtRarity = 255;
+
+        // Hit flash (torso/head flash white).
+        private readonly List<Renderer> _flashRends = new List<Renderer>();
+        private readonly List<Color> _flashBase = new List<Color>();
+        private float _hitFlash;
+
+        // Walk cycle + idle bob.
+        private Vector3 _lastPos;
+        private float _speed, _walkPhase;
+
+        // Snapshot interpolation buffer for remote players.
+        private struct Snap
+        {
+            public float Time;
+            public float X, Y, Z, Yaw, Pitch;
+        }
+        private readonly List<Snap> _snaps = new List<Snap>();
+
+        public static PlayerVisual Create(int id, string name, Team team, bool isLocal, Transform root)
+        {
+            var go = new GameObject(isLocal ? "PlayerLocal" : "Player_" + id);
+            go.transform.SetParent(root, false);
+            var v = go.AddComponent<PlayerVisual>();
+            v.Id = id;
+            v.PlayerName = name;
+            v.Team = team;
+            v.IsLocal = isLocal;
+            v.BuildMesh();
+            return v;
+        }
+
+        private void BuildMesh()
+        {
+            var baseCol = Team == Team.Alpha
+                ? new Color(0.25f, 0.5f, 0.95f)
+                : new Color(0.95f, 0.32f, 0.28f);
+            if (IsLocal) baseCol = Color.Lerp(baseCol, Color.white, 0.25f);
+            Color teamDark = baseCol * 0.55f;
+            Color sleeve = baseCol * 0.8f;
+            var pants = new Color(0.20f, 0.22f, 0.26f);
+            var gear = new Color(0.16f, 0.17f, 0.19f);
+            var skin = new Color(0.87f, 0.66f, 0.52f);
+
+            _mesh = new GameObject("mesh").transform;
+            _mesh.SetParent(transform, false);
+
+            // Torso + plate carrier + backpack.
+            var torso = AddCube(_mesh, "torso", new Vector3(0f, 1.18f, 0f),
+                new Vector3(0.52f, 0.55f, 0.30f), baseCol);
+            var vest = AddCube(_mesh, "vest", new Vector3(0f, 1.15f, 0f),
+                new Vector3(0.56f, 0.42f, 0.36f), gear);
+            AddCube(_mesh, "pack", new Vector3(0f, 1.22f, -0.26f),
+                new Vector3(0.34f, 0.40f, 0.16f), new Color(0.28f, 0.29f, 0.31f));
+
+            // Head + team helmet.
+            var head = AddSphere(_mesh, "head", new Vector3(0f, 1.62f, 0f),
+                new Vector3(0.42f, 0.42f, 0.42f), skin);
+            var helmet = AddSphere(_mesh, "helmet", new Vector3(0f, 1.67f, 0f),
+                new Vector3(0.50f, 0.36f, 0.50f), teamDark);
+
+            // Limbs hang from hip/shoulder pivots so they can swing.
+            // Legs span y −0.02..0.92: feet kiss the ground (no float) and
+            // the top overlaps the torso bottom (no hip gap).
+            _legL = AddLimb(_mesh, "legL", new Vector3(-0.14f, 0.92f, 0f),
+                new Vector3(0.20f, 0.94f, 0.22f), pants, -0.47f);
+            _legR = AddLimb(_mesh, "legR", new Vector3(0.14f, 0.92f, 0f),
+                new Vector3(0.20f, 0.94f, 0.22f), pants, -0.47f);
+            _armL = AddLimb(_mesh, "armL", new Vector3(-0.36f, 1.40f, 0f),
+                new Vector3(0.15f, 0.52f, 0.16f), sleeve, -0.26f);
+            _armR = AddLimb(_mesh, "armR", new Vector3(0.36f, 1.40f, 0f),
+                new Vector3(0.15f, 0.52f, 0.16f), sleeve, -0.26f);
+            _armL.localRotation = Quaternion.Euler(8f, 0f, 0f);
+            _armR.localRotation = Quaternion.Euler(8f, 0f, 0f);
+
+            // Gun arm: pivot tilts with aim pitch (kept public — GameManager
+            // writes pitch directly on player-joined/solo frames).
+            var pivot = new GameObject("gunPivot");
+            pivot.transform.SetParent(_mesh, false);
+            // Parked well outside the right arm (outer edge x≈0.435) so a
+            // readable slice of the gun clears the body silhouette from the
+            // over-right-shoulder camera instead of hiding behind it.
+            pivot.transform.localPosition = new Vector3(0.56f, 1.34f, 0.16f);
+            GunPivot = pivot.transform;
+
+            // Muzzle flash — hidden until a shot.
+            _muzzle = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Destroy(_muzzle.GetComponent<Collider>());
+            _muzzle.name = "muzzle";
+            _muzzle.transform.SetParent(GunPivot, false);
+            _muzzle.transform.localPosition = new Vector3(0f, 0f, 0.9f);
+            _muzzle.transform.localScale = Vector3.zero;
+            _muzzle.GetComponent<Renderer>().sharedMaterial =
+                Fx.Sprite(new Color(1f, 0.88f, 0.35f, 0.95f));
+            _muzzle.SetActive(false);
+
+            RebuildGun();
+
+            RegisterFlash(torso, baseCol);
+            RegisterFlash(vest, gear);
+            RegisterFlash(head, skin);
+            RegisterFlash(helmet, teamDark);
+
+            // Hit collider — what enemy raycasts hit (layer 8). The local
+            // player needs none: other machines render their own copy.
+            if (!IsLocal)
+            {
+                var col = gameObject.AddComponent<CapsuleCollider>();
+                col.center = new Vector3(0f, 0.9f, 0f);
+                col.radius = 0.4f;
+                col.height = 1.8f;
+                SetLayerRecursive(gameObject, 8);
+            }
+            else
+            {
+                SetLayerRecursive(gameObject, 9); // excluded from own aim ray
+            }
+
+            _lastPos = transform.position;
+        }
+
+        /* ---------------- primitive helpers ---------------- */
+
+        private static Transform AddCube(Transform parent, string name, Vector3 pos,
+            Vector3 scale, Color c)
+        {
+            return AddPart(parent, PrimitiveType.Cube, name, pos, scale, c,
+                Quaternion.identity);
+        }
+
+        private static Transform AddSphere(Transform parent, string name, Vector3 pos,
+            Vector3 scale, Color c)
+        {
+            return AddPart(parent, PrimitiveType.Sphere, name, pos, scale, c,
+                Quaternion.identity);
+        }
+
+        private static Transform AddPart(Transform parent, PrimitiveType type,
+            string name, Vector3 pos, Vector3 scale, Color c, Quaternion rot)
+        {
+            var go = GameObject.CreatePrimitive(type);
+            Destroy(go.GetComponent<Collider>()); // decorative only
+            go.name = name;
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            go.transform.localRotation = rot;
+            go.transform.localScale = scale;
+            go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
+            return go.transform;
+        }
+
+        /// <summary>A limb mesh hanging below a pivot at the joint.</summary>
+        private static Transform AddLimb(Transform parent, string name, Vector3 jointPos,
+            Vector3 scale, Color c, float meshY)
+        {
+            var pivot = new GameObject(name).transform;
+            pivot.SetParent(parent, false);
+            pivot.localPosition = jointPos;
+            AddCube(pivot, name + "_mesh", new Vector3(0f, meshY, 0f), scale, c);
+            return pivot;
+        }
+
+        private void RegisterFlash(Transform t, Color baseCol)
+        {
+            var r = t.GetComponent<Renderer>();
+            if (r == null) return;
+            _flashRends.Add(r);
+            _flashBase.Add(baseCol);
+        }
+
+        /* ---------------- gun models ---------------- */
+
+        /// <summary>Accent colour per rarity (mirrors the HUD palette).</summary>
+        public static Color RarityAccent(Rarity r)
+        {
+            switch (r)
+            {
+                case Rarity.Uncommon: return new Color(0.35f, 0.9f, 0.45f);
+                case Rarity.Rare: return new Color(0.35f, 0.6f, 1f);
+                case Rarity.Epic: return new Color(0.75f, 0.4f, 1f);
+                case Rarity.Legendary: return new Color(1f, 0.6f, 0.15f);
+                default: return new Color(0.75f, 0.76f, 0.78f);
+            }
+        }
+
+        /// <summary>Chunky primitive gun silhouette per weapon — used by the
+        /// player model and by weapon loot pickups (rarityTint tints the body
+        /// with the rarity colour so pickups read from a distance).</summary>
+        public static GameObject BuildGunModel(WeaponId id, byte rarity, bool rarityTint)
+        {
+            var root = new GameObject("gun_" + id);
+            var accent = RarityAccent((Rarity)rarity);
+            var body = rarityTint
+                ? Color.Lerp(new Color(0.18f, 0.19f, 0.21f), accent, 0.7f)
+                : new Color(0.15f, 0.15f, 0.17f);
+            var steel = new Color(0.10f, 0.10f, 0.12f);
+            var wood = new Color(0.34f, 0.25f, 0.16f);
+
+            switch (id)
+            {
+                case WeaponId.Rifle: // long barrel + mag + stock + sight
+                    GP(root, new Vector3(0f, 0f, 0.20f), new Vector3(0.08f, 0.11f, 0.55f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.01f, 0.62f), new Vector3(0.05f, 0.05f, 0.34f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.11f, 0.16f), new Vector3(0.06f, 0.15f, 0.09f),
+                        accent, Quaternion.Euler(8f, 0f, 0f));
+                    GP(root, new Vector3(0f, 0f, -0.14f), new Vector3(0.07f, 0.12f, 0.20f),
+                        wood, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.08f, 0.10f), new Vector3(0.035f, 0.05f, 0.08f),
+                        accent, Quaternion.identity);
+                    break;
+
+                case WeaponId.Shotgun: // fat pump-action with wood furniture
+                    GP(root, new Vector3(0f, 0f, 0.26f), new Vector3(0.075f, 0.085f, 0.58f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0f, 0.64f), new Vector3(0.055f, 0.055f, 0.30f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.07f, 0.42f), new Vector3(0.08f, 0.07f, 0.16f),
+                        wood, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.02f, -0.10f), new Vector3(0.075f, 0.13f, 0.22f),
+                        wood, Quaternion.identity);
+                    break;
+
+                case WeaponId.Pistol: // compact slide + angled grip
+                    GP(root, new Vector3(0f, 0.02f, 0.10f), new Vector3(0.06f, 0.09f, 0.24f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.09f, 0f), new Vector3(0.055f, 0.14f, 0.09f),
+                        body, Quaternion.Euler(-14f, 0f, 0f));
+                    GP(root, new Vector3(0f, 0.07f, 0.10f), new Vector3(0.05f, 0.03f, 0.22f),
+                        accent, Quaternion.identity);
+                    break;
+            }
+            return root;
+        }
+
+        private static void GP(GameObject root, Vector3 pos, Vector3 scale, Color c, Quaternion rot)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Destroy(go.GetComponent<Collider>()); // bullets pass through
+            go.transform.SetParent(root.transform, false);
+            go.transform.localPosition = pos;
+            go.transform.localRotation = rot;
+            go.transform.localScale = scale;
+            go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
+        }
+
+        private void RebuildGun()
+        {
+            // Detach the muzzle from the dying model first — Destroy kills
+            // children too, and the flash must survive weapon swaps.
+            if (_muzzle != null) _muzzle.transform.SetParent(GunPivot, false);
+            if (_gunModel != null) Destroy(_gunModel);
+            _builtWeapon = Weapon;
+            _builtRarity = WeaponRarity;
+            if (Weapon == WeaponId.None || GunPivot == null) return;
+
+            _gunModel = BuildGunModel(Weapon, WeaponRarity, rarityTint: false);
+            _gunModel.transform.SetParent(GunPivot, false);
+            _gunModel.transform.localPosition = new Vector3(0f, 0f, 0.05f);
+            // Cant 15° outboard on the CHILD (GameManager rewrites the pivot's
+            // rotation with aim pitch every snapshot) so the barrel shows a
+            // readable profile from the over-shoulder camera instead of a
+            // 4px end-on sliver.
+            _gunModel.transform.localRotation = Quaternion.Euler(0f, 15f, 0f);
+
+            float tip = Weapon == WeaponId.Pistol ? 0.5f
+                : Weapon == WeaponId.Shotgun ? 0.8f : 0.95f;
+            if (_muzzle != null)
+            {
+                // Follow the canted barrel: reparent under the gun model so
+                // the flash sits at the yawed muzzle tip.
+                _muzzle.transform.SetParent(_gunModel.transform, false);
+                _muzzle.transform.localPosition = new Vector3(0f, 0f, tip);
+            }
+        }
+
+        /// <summary>Brief flash at the gun tip (host fires immediately; clients
+        /// get it from the Fired event).</summary>
+        public void MuzzleFlash()
+        {
+            if (_muzzle == null) return;
+            _muzzle.SetActive(true);
+            _muzzleT = 0.06f;
+            float s = 0.13f + UnityEngine.Random.value * 0.08f;
+            _muzzle.transform.localScale = new Vector3(s, s, s);
+            _muzzle.transform.localRotation =
+                Quaternion.Euler(0f, 0f, UnityEngine.Random.value * 360f);
+        }
+
+        /* ---------------- remote interpolation ---------------- */
+
+        public void QueueSnapshot(float x, float y, float z, float yaw, float pitch)
+        {
+            _snaps.Add(new Snap
+            {
+                Time = Time.time,
+                X = x, Y = y, Z = z,
+                Yaw = yaw, Pitch = pitch,
+            });
+            if (_snaps.Count > 30) _snaps.RemoveAt(0);
+        }
+
+        /// <summary>Render the remote player at (now − interp delay).</summary>
+        public void RenderInterpolated(float renderTime)
+        {
+            if (_snaps.Count == 0) return;
+
+            if (_snaps.Count == 1 || renderTime <= _snaps[0].Time)
+            {
+                Apply(_snaps[0]);
+                return;
+            }
+
+            for (int i = _snaps.Count - 1; i >= 0; i--)
+            {
+                if (_snaps[i].Time <= renderTime)
+                {
+                    if (i + 1 >= _snaps.Count) { Apply(_snaps[i]); return; }
+                    var a = _snaps[i];
+                    var b = _snaps[i + 1];
+                    float span = b.Time - a.Time;
+                    float t = span > 0.0001f ? Mathf.Clamp01((renderTime - a.Time) / span) : 1f;
+                    float yaw = Mathf.LerpAngle(a.Yaw, b.Yaw, t);
+                    Vector3 pos = Vector3.Lerp(new Vector3(a.X, a.Y, a.Z),
+                                               new Vector3(b.X, b.Y, b.Z), t);
+                    transform.position = pos;
+                    transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+                    GunPivot.localRotation = Quaternion.Euler(Mathf.Lerp(a.Pitch, b.Pitch, t), 0f, 0f);
+                    return;
+                }
+            }
+            Apply(_snaps[_snaps.Count - 1]);
+        }
+
+        private void Apply(Snap s)
+        {
+            transform.position = new Vector3(s.X, s.Y, s.Z);
+            transform.rotation = Quaternion.Euler(0f, s.Yaw, 0f);
+            GunPivot.localRotation = Quaternion.Euler(s.Pitch, 0f, 0f);
+        }
+
+        public void Teleport(float x, float y, float z, float yaw)
+        {
+            _snaps.Clear();
+            transform.position = new Vector3(x, y, z);
+            transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            _lastPos = transform.position;
+            _speed = 0f;
+        }
+
+        /* ---------------- per-frame presentation ---------------- */
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+
+            if (!Alive && !IsLocal)
+            {
+                // Sink the body while dead (remote only — the local corpse is
+                // just hidden, its camera stays put).
+                Vector3 p = transform.position;
+                transform.position = new Vector3(p.x, Mathf.Lerp(p.y, -1.6f, dt * 4f), p.z);
+            }
+
+            // Motion sample first (always) so respawns don't spike the walk.
+            Vector3 delta = transform.position - _lastPos;
+            _lastPos = transform.position;
+            if (dt > 1e-5f)
+            {
+                if (delta.sqrMagnitude > 100f) _speed = 0f; // teleport-scale jump
+                else
+                {
+                    float speed = new Vector2(delta.x, delta.z).magnitude / dt;
+                    _speed = Mathf.Lerp(_speed, speed, Mathf.Clamp01(dt * 10f));
+                }
+            }
+
+            // Rebuild the gun when the active weapon (or rarity) changes.
+            if (Weapon != _builtWeapon || WeaponRarity != _builtRarity) RebuildGun();
+
+            // Muzzle flash decay.
+            if (_muzzleT > 0f)
+            {
+                _muzzleT -= dt;
+                if (_muzzleT <= 0f && _muzzle != null) _muzzle.SetActive(false);
+            }
+
+            // Hit flash.
+            if (_hitFlash > 0f)
+            {
+                _hitFlash -= dt * 5f;
+                float k = Mathf.Clamp01(_hitFlash);
+                for (int i = 0; i < _flashRends.Count; i++)
+                {
+                    var r = _flashRends[i];
+                    if (r != null)
+                        r.material.color = Color.Lerp(_flashBase[i], Color.white, k);
+                }
+            }
+
+            if (_mesh == null) return;
+            _mesh.gameObject.SetActive(Alive);
+            if (!Alive) return;
+
+            // DBNO pose: tip over onto the back while downed (Slerp so the
+            // collapse reads as an animation, not a snap).
+            bool poseDown = Downed;
+            Quaternion want = poseDown ? Quaternion.Euler(-82f, 0f, 0f)
+                                       : Quaternion.identity;
+            _mesh.localRotation = Quaternion.Slerp(_mesh.localRotation, want,
+                Mathf.Clamp01(dt * 10f));
+
+            // Walk cycle from actual motion — works for the local controller
+            // and for snapshot-interpolated remotes alike.
+            float swing = Mathf.Clamp01(_speed / 5f);
+            _walkPhase += dt * (4f + _speed * 1.7f);
+            float ang = Mathf.Sin(_walkPhase) * 42f * swing;
+            if (_legL != null) _legL.localRotation = Quaternion.Euler(ang, 0f, 0f);
+            if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang, 0f, 0f);
+            if (_armL != null) _armL.localRotation = Quaternion.Euler(8f - ang * 0.55f, 0f, 0f);
+            if (_armR != null) _armR.localRotation = Quaternion.Euler(8f + ang * 0.55f, 0f, 0f);
+
+            // Idle bob for remote players so they don't look frozen.
+            if (!IsLocal && !poseDown && _mesh != null)
+            {
+                var lp = _mesh.localPosition;
+                lp.y = Mathf.Sin(Time.time * 2f) * 0.02f;
+                _mesh.localPosition = lp;
+            }
+        }
+
+        public void FlashDamage() => _hitFlash = 1f;
+
+        public void ResetVisual(float x, float y, float z, float yaw)
+        {
+            Alive = true;
+            Hp = Rules.PlayerMaxHp;
+            RespawnSec = -1;
+            Downed = false;
+            BleedPct = 0;
+            RevivePct = 0;
+            Teleport(x, y, z, yaw);
+            transform.position = new Vector3(x, y, z);
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            foreach (Transform c in go.transform) SetLayerRecursive(c.gameObject, layer);
+        }
+    }
+}
