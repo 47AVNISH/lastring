@@ -55,6 +55,34 @@ namespace LastRing.EditorTools
             EditorApplication.Exit(0);
         }
 
+        /// <summary>Batch entry point: Android APK (needs the Android Build
+        /// Support + SDK/NDK/JDK modules installed).
+        ///   Unity -batchmode -quit -projectPath royale -executeMethod LastRing.EditorTools.SceneBuilder.BatchBuildAndroid
+        /// Exits 0 with LASTRING_APK_OK, or 1 with LASTRING_APK_FAILED.</summary>
+        public static void BatchBuildAndroid()
+        {
+            Build();
+
+            var options = new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = "Builds/Android/LastRing.apk",
+                target = BuildTarget.Android,
+                options = BuildOptions.None,
+            };
+
+            var report = BuildPipeline.BuildPlayer(options);
+            if (report.summary.result != UnityEditor.Build.Reporting.BuildResult.Succeeded)
+            {
+                Debug.LogError("LASTRING_APK_FAILED " + report.summary.result +
+                               " errors=" + report.summary.totalErrors);
+                EditorApplication.Exit(1);
+            }
+
+            Debug.Log("LASTRING_APK_OK bytes=" + report.summary.totalSize);
+            EditorApplication.Exit(0);
+        }
+
         private static void Build()
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
