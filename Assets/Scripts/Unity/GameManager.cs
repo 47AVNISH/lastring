@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 using LastRing.Core;
 using LastRing.Unity.Net;
@@ -186,6 +187,13 @@ namespace LastRing.Unity
             float dt = Mathf.Min(Time.deltaTime, 0.1f);
             InputManager.Sample();
 
+            // Sink-report instrumentation: F4 drops the character inside the
+            // central platform (the old guaranteed trigger) and a 10 Hz Y
+            // log records whatever happens next — fall, rescue, or loop.
+            if (Input.GetKeyDown(KeyCode.F4) && Local != null)
+                Local.Teleport(0f, 0f, 0f, Local.Yaw);
+            DiagTick(dt);
+
             // Lock only during live play: a locked cursor pins
             // Input.mousePosition to the window centre, which would make
             // every IMGUI lobby/connecting button unclickable on desktop
@@ -232,6 +240,38 @@ namespace LastRing.Unity
             UpdateBuyStationHint();
             if (Mode != AppMode.Menu && Local != null && !Paused)
                 HandleGameInput(dt);
+        }
+
+        // Sink-report instrumentation: 10 Hz Y samples written next to the
+        // executable so a soak run produces hard numbers (spawn phase, then
+        // the F4 inside-platform repro). Temporary — remove with the overlay.
+        private StreamWriter _diagW;
+        private float _diagAcc;
+        private bool _diagDead;
+
+        private void DiagTick(float dt)
+        {
+            if (_diagDead || Local == null) return;
+            _diagAcc += dt;
+            if (_diagAcc < 0.1f) return;
+            _diagAcc = 0f;
+            try
+            {
+                if (_diagW == null)
+                    _diagW = File.CreateText(Path.Combine(Application.dataPath, "..", "lastring_diag.log"));
+                var t = Local.transform.position;
+                _diagW.WriteLine(
+                    $"{Time.realtimeSinceStartup:F1} y={t.y:F2} vy={Local.VelY:F1} " +
+                    $"g={(Local.Grounded ? 1 : 0)} x={t.x:F1} z={t.z:F1} {Mode} {State}");
+                _diagW.Flush();
+            }
+            // Android's dataPath is read-only: any failure (not just IOException)
+            // must disable logging permanently, never throw every 0.1 s.
+            catch (Exception)
+            {
+                _diagDead = true;
+                _diagW = null;
+            }
         }
 
         /// <summary>Diagnostic overlay (v1.1): build tag + live local-player
