@@ -158,12 +158,22 @@ namespace LastRing.Unity
             float lim = Rules.MapHalfSize - 0.5f;
             p.x = Mathf.Clamp(p.x, -lim, lim);
             p.z = Mathf.Clamp(p.z, -lim, lim);
-            if (p.y < -5f)
+            if (p.y < -0.5f)
             {
-                // Fell through the floor (bad placement inside a solid ejects
-                // the capsule downward). Land on the real surface at this spot
-                // — ground, roof, platform crown — never a blind y=0 that
-                // could drop us straight back into the same hole.
+                // Below the ground plane (top y=0; standing reads y=0.08).
+                // Any negative y is impossible in this arena — there are no
+                // pits, the map is walled and clamped to +-59.5 — so rescue
+                // immediately rather than waiting for a deep fall. A capsule
+                // parked at y=-1.5 is already invisible-from-below (the ground
+                // backface-culls from inside) and would sit there forever if
+                // we only reacted at y<-5.
+                // Land on the real surface at this spot — ground, roof,
+                // platform crown — never a blind y=0 that could drop us
+                // straight back into the same hole.
+                // Slide clear of any solid first, THEN land: raycasting y at
+                // the original spot would drop us on a platform crown we have
+                // already been slid off, leaving us to fall 3 m for no reason.
+                Unstick(ref p);
                 p.y = SurfaceBelow(p.x, p.z);
                 _vel.y = 0f;
             }
@@ -196,6 +206,32 @@ namespace LastRing.Unity
                 out var hit, 300f, mask, QueryTriggerInteraction.Ignore))
                 return hit.point.y;
             return 0f;
+        }
+
+        /// <summary>Slide horizontally out of any solid the rescue landed us
+        /// inside. Landing on a roof clears us; landing in the gap between two
+        /// walls does not, and the controller would then eject the capsule
+        /// downward again — the exact loop this whole path exists to break.
+        /// Sweeps outward in a spiral and takes the first clear spot.</summary>
+        private static void Unstick(ref Vector3 p)
+        {
+            const float pad = 0.9f;
+            for (int i = 1; i <= 32; i++)
+            {
+                if (!Blocked(p.x, p.z, pad)) return;
+                float a = i * 0.55f;
+                float r = 1.2f + i * 0.6f;
+                p.x += Mathf.Cos(a) * r * 0.35f;
+                p.z += Mathf.Sin(a) * r * 0.35f;
+            }
+        }
+
+        private static bool Blocked(float x, float z, float pad)
+        {
+            foreach (var s in WorldBuilder.Solids)
+                if (x > s.MinX - pad && x < s.MaxX + pad &&
+                    z > s.MinZ - pad && z < s.MaxZ + pad) return true;
+            return false;
         }
 
         public bool IsReloading => State != null ? State.ReloadTimer > 0f : ReloadLeft > 0f;

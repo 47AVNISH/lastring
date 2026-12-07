@@ -258,7 +258,14 @@ namespace LastRing.Unity
             try
             {
                 if (_diagW == null)
-                    _diagW = File.CreateText(Path.Combine(Application.dataPath, "..", "lastring_diag.log"));
+                {
+                    // Android's dataPath sits inside the read-only APK dir;
+                    // persistentDataPath is the writable app storage.
+                    string dir = Application.platform == RuntimePlatform.Android
+                        ? Application.persistentDataPath
+                        : Path.Combine(Application.dataPath, "..");
+                    _diagW = File.CreateText(Path.Combine(dir, "lastring_diag.log"));
+                }
                 var t = Local.transform.position;
                 _diagW.WriteLine(
                     $"{Time.realtimeSinceStartup:F1} y={t.y:F2} vy={Local.VelY:F1} " +
