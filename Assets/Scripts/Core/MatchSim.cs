@@ -559,20 +559,53 @@ namespace LastRing.Core
         /// <summary>Put a player inside the current zone, on their team's side
         /// of the map (Alpha west, Bravo east). Always inside the zone — even
         /// late-game when the circle is small — so respawns are not instant
-        /// zone damage.</summary>
+        /// zone damage. NEVER inside a solid: a capsule spawned embedded in
+        /// geometry is ejected downward through the floor by the Character
+        /// controller, falls, and the y&lt;−5 rescue drops it back into the
+        /// same hole — an endless sink loop.</summary>
         private void PlaceSpawn(PlayerState p, Prng rng)
         {
             float side = p.Team == Team.Alpha ? -1f : 1f;
             float spread = Math.Min(Rules.MapHalfSize - 16f, Zone.Radius * 0.75f);
-            float x = Zone.CenterX + side * spread + rng.Range(-5f, 5f);
-            float z = Zone.CenterZ + rng.Range(-spread * 0.55f, spread * 0.55f);
-            x = Math.Clamp(x, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
-            z = Math.Clamp(z, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
-            if (!Zone.Contains(x, z, -3f)) // 3 m safety margin from the edge
+            const float clear = Rules.PlayerRadius + 0.5f;
+            float x = Zone.CenterX, z = Zone.CenterZ;
+            bool placed = false;
+
+            // Team-side samples first — each must clear the solids as well
+            // as the zone edge (buildings/crates cover ~15% of the map).
+            for (int t = 0; t < 24 && !placed; t++)
             {
-                x = Zone.CenterX;
-                z = Zone.CenterZ;
+                x = Zone.CenterX + side * spread + rng.Range(-5f, 5f);
+                z = Zone.CenterZ + rng.Range(-spread * 0.55f, spread * 0.55f);
+                x = Math.Clamp(x, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
+                z = Math.Clamp(z, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
+                placed = Zone.Contains(x, z, -3f) && !Blocked(x, z, clear);
             }
+
+            // Fallback (tiny late-game circle, or an unlucky patch of map):
+            // ring-scan outward from the zone centre — the centre itself is
+            // the 18×18 platform, so rings start past it — taking the first
+            // clear spot, preferring one still inside the circle.
+            float fbX = 0f, fbZ = 0f;
+            bool haveFallback = false;
+            for (float r = 4f; r <= Rules.MapHalfSize - 6f && !placed; r += 2f)
+            {
+                for (int i = 0; i < 16 && !placed; i++)
+                {
+                    float a = rng.Range(0f, (float)(Math.PI * 2.0));
+                    x = Zone.CenterX + (float)Math.Cos(a) * r;
+                    z = Zone.CenterZ + (float)Math.Sin(a) * r;
+                    x = Math.Clamp(x, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
+                    z = Math.Clamp(z, -Rules.MapHalfSize + 6f, Rules.MapHalfSize - 6f);
+                    if (Blocked(x, z, clear)) continue;
+                    if (Zone.Contains(x, z)) { placed = true; break; }
+                    if (!haveFallback) { fbX = x; fbZ = z; haveFallback = true; }
+                }
+                // Past the circle no in-zone spot can appear any more.
+                if (r > Zone.Radius + 2f && haveFallback) break;
+            }
+            if (!placed && haveFallback) { x = fbX; z = fbZ; }
+
             p.X = x;
             p.Z = z;
             p.Y = 0f;

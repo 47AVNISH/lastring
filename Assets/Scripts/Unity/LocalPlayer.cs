@@ -154,7 +154,15 @@ namespace LastRing.Unity
             float lim = Rules.MapHalfSize - 0.5f;
             p.x = Mathf.Clamp(p.x, -lim, lim);
             p.z = Mathf.Clamp(p.z, -lim, lim);
-            if (p.y < -5f) { p.y = 0f; _vel.y = 0f; }
+            if (p.y < -5f)
+            {
+                // Fell through the floor (bad placement inside a solid ejects
+                // the capsule downward). Land on the real surface at this spot
+                // — ground, roof, platform crown — never a blind y=0 that
+                // could drop us straight back into the same hole.
+                p.y = SurfaceBelow(p.x, p.z);
+                _vel.y = 0f;
+            }
             transform.position = p;
             transform.rotation = Quaternion.Euler(0f, Yaw, 0f);
 
@@ -171,6 +179,19 @@ namespace LastRing.Unity
                 if (Moving) MedkitLeft = 0f; // mirrors the sim's cancel rule
                 else MedkitLeft -= dt;
             }
+        }
+
+        /// <summary>Height of the topmost world surface at (x, z). Raycast
+        /// from far above so a rescue lands ON whatever the player is
+        /// embedded in (roof, platform crown) instead of assuming y=0.
+        /// Players (layers 8/9) and triggers are never hit.</summary>
+        private static float SurfaceBelow(float x, float z)
+        {
+            const int mask = ~((1 << 8) | (1 << 9));
+            if (Physics.Raycast(new Vector3(x, 100f, z), Vector3.down,
+                out var hit, 300f, mask, QueryTriggerInteraction.Ignore))
+                return hit.point.y;
+            return 0f;
         }
 
         public bool IsReloading => State != null ? State.ReloadTimer > 0f : ReloadLeft > 0f;

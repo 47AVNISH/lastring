@@ -27,6 +27,7 @@ build_*.log
 screenshot_*.png
 smoke_*.png
 *.apk
+.utmp/
 
 # OS
 .DS_Store

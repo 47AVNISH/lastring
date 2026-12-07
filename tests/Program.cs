@@ -39,6 +39,7 @@ namespace LastRing.Tests
             Run("MatchSim no friendly fire", TestFriendlyFire);
             Run("MatchSim spawn protection", TestSpawnShield);
             Run("MatchSim zone damage ticks", TestZoneDamageTick);
+            Run("MatchSim spawns never inside solids", TestSpawnClearsSolids);
             Run("MatchSim elimination win", TestEliminationWin);
             Run("MatchSim simultaneous elimination = draw", TestDraw);
             Run("MatchSim fire consumes ammo + auto reload", TestFireAmmo);
@@ -693,6 +694,60 @@ namespace LastRing.Tests
             inside.Hp = Rules.PlayerMaxHp;
             for (int i = 0; i < 60; i++) m.Tick(0.5f);
             AssertNear(Rules.PlayerMaxHp, inside.Hp, 0.01f, "inside takes no zone damage");
+        }
+
+        /// <summary>A spawn embedded in a solid makes the Character controller
+        /// eject downward through the floor in-game (endless sink loop), so
+        /// every spawn — match start and the late-game zone-centre fallback —
+        /// must be clear of the arena's solids.</summary>
+        private static void TestSpawnClearsSolids()
+        {
+            // Match-start spawns across many seeds never land in a solid.
+            for (uint seed = 1; seed <= 40; seed++)
+            {
+                var m = NewMatch(4, 4, seed);
+                StartPlaying(m);
+                foreach (var p in m.Players)
+                    Assert(!InSolid(m, p.X, p.Z, Rules.PlayerRadius + 0.5f),
+                        $"seed {seed} {p.Name} spawn clear ({p.X:F1},{p.Z:F1})");
+            }
+
+            // Late-game fallback: a circle too small for the team-side sample
+            // used to drop the player at the zone centre — dead centre of the
+            // 18×18×3 platform.
+            var s = NewMatch(4, 4, 7);
+            StartPlaying(s);
+            s.Zone.Radius = 12f;
+            var victim = s.Players[0];
+            var shooter = s.Players.First(p => p.Team != victim.Team);
+            victim.SpawnProtect = 0f;
+            victim.ArmorLevel = 0;
+            victim.ArmorHp = 0f;
+            foreach (var p in s.Players) // keep the rest out of the storm
+                if (p != victim) { p.X = s.Zone.CenterX; p.Z = s.Zone.CenterZ; }
+
+            bool respawned = false;
+            s.OnRespawn += _ => respawned = true;
+            s.ApplyDamage(victim, shooter, 9999f); // knock down
+            s.ApplyDamage(victim, shooter, 1f);    // eliminate
+            Assert(!victim.Alive, "victim dead");
+            int guard = 0;
+            while (!respawned && guard++ < 4000) s.Tick(0.02f);
+            Assert(respawned, "victim respawned");
+
+            Assert(!InSolid(s, victim.X, victim.Z, Rules.PlayerRadius + 0.5f),
+                $"fallback spawn clear ({victim.X:F1},{victim.Z:F1})");
+            float dx = victim.X - s.Zone.CenterX, dz = victim.Z - s.Zone.CenterZ;
+            Assert(dx * dx + dz * dz <= (s.Zone.Radius + 4f) * (s.Zone.Radius + 4f),
+                $"fallback spawn hugs the circle ({victim.X:F1},{victim.Z:F1})");
+        }
+
+        private static bool InSolid(MatchSim m, float x, float z, float pad)
+        {
+            foreach (var sol in m.Solids)
+                if (x > sol.MinX - pad && x < sol.MaxX + pad &&
+                    z > sol.MinZ - pad && z < sol.MaxZ + pad) return true;
+            return false;
         }
 
         private static void TestEliminationWin()

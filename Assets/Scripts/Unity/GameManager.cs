@@ -375,12 +375,32 @@ namespace LastRing.Unity
             Mode = AppMode.Menu;
         }
 
+        /// <summary>Ring spot in the pre-match lobby, nudged around the circle
+        /// until it is clear of the arena's solids — a spot inside a building
+        /// makes the Character controller depenetrate downward and sink
+        /// through the floor while players wait out the countdown.</summary>
         private static void PlaceInLobby(int id, out float x, out float z, out float yaw)
         {
             float ang = id * 1.9f;
-            x = Mathf.Cos(ang) * 24f;
-            z = Mathf.Sin(ang) * 24f;
+            x = 0f;
+            z = 0f;
+            for (int i = 0; i < 32; i++)
+            {
+                float a = ang + i * 0.35f; // up to ~1.8 turns of the ring
+                x = Mathf.Cos(a) * 24f;
+                z = Mathf.Sin(a) * 24f;
+                if (!LobbySpotBlocked(x, z)) break;
+            }
             yaw = Mathf.Atan2(-x, -z) * Mathf.Rad2Deg;
+        }
+
+        private static bool LobbySpotBlocked(float x, float z)
+        {
+            const float pad = 0.9f;
+            foreach (var s in WorldBuilder.Solids)
+                if (x > s.MinX - pad && x < s.MaxX + pad &&
+                    z > s.MinZ - pad && z < s.MaxZ + pad) return true;
+            return false;
         }
 
         /// <summary>Create a sim seeded with the arena's solid boxes so
