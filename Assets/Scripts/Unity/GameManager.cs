@@ -234,6 +234,29 @@ namespace LastRing.Unity
                 HandleGameInput(dt);
         }
 
+        /// <summary>Diagnostic overlay (v1.1): build tag + live local-player
+        /// Y so a phone recording of the sink report carries the numbers.
+        /// Temporary — remove once the report is pinned down.</summary>
+        private void OnGUI()
+        {
+            var prevMatrix = GUI.matrix;
+            var prevColor = GUI.color;
+            var prevSize = GUI.skin.label.fontSize;
+            GUI.matrix = Matrix4x4.identity;
+            GUI.color = new Color(1f, 1f, 0.6f, 0.95f);
+            GUI.skin.label.fontSize = 18;
+            string line = Local == null
+                ? $"LastRing v{Application.version} diag | {Mode} {State}"
+                : $"LastRing v{Application.version} diag | Y={Local.transform.position.y:F2}" +
+                  $" vy={Local.VelY:F1} grounded={(Local.Grounded ? 1 : 0)}" +
+                  $" driving={(Local.Driving ? 1 : 0)} alive={(Local.Alive ? 1 : 0)}" +
+                  $" mode={Mode} state={State}";
+            GUI.Label(new Rect(200, 8, 1500, 26), line);
+            GUI.skin.label.fontSize = prevSize;
+            GUI.color = prevColor;
+            GUI.matrix = prevMatrix;
+        }
+
         private void LateUpdate()
         {
             if (Mode == AppMode.Menu)

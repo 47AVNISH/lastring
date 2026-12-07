@@ -70,6 +70,10 @@ namespace LastRing.Unity
         private Vector3 _vel;
         public float SprintMult = 1f;
 
+        /// <summary>Vertical velocity — shown on the diagnostic overlay so a
+        /// recording of a fall carries the numbers.</summary>
+        public float VelY => _vel.y;
+
         public static LocalPlayer Create(int id, string name, Team team, bool isHost, Transform root)
         {
             var go = new GameObject(isHost ? "HostPlayer" : "ClientPlayer");
