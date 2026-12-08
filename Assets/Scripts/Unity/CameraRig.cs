@@ -3,7 +3,9 @@ using UnityEngine;
 namespace LastRing.Unity
 {
     /// <summary>Third-person shoulder camera that follows the local player,
-    /// with a simple sphere-cast pull-in so it never clips through walls.</summary>
+    /// with a simple sphere-cast pull-in so it never clips through walls.
+    /// Fpp switches to an eye-height first-person camera (body hidden, gun
+    /// viewmodel shown — managed by GameManager).</summary>
     public sealed class CameraRig : MonoBehaviour
     {
         public LocalPlayer Target;
@@ -11,6 +13,11 @@ namespace LastRing.Unity
         public float Shoulder = 0.6f;
         public float Height = 1.55f;
         public float Fov = 72f;
+
+        /// <summary>First-person mode: camera sits at eye height inside the
+        /// capsule, no shoulder offset, slightly wider FOV.</summary>
+        public bool Fpp;
+        public float FovFpp = 78f;
 
         private Camera _cam;
 
@@ -26,6 +33,24 @@ namespace LastRing.Unity
             if (Target == null) return;
 
             Quaternion rot = Quaternion.Euler(Target.Pitch, Target.Yaw, 0f);
+
+            if (Fpp)
+            {
+                // Eye height 1.62 m (capsule top is 1.8), nudged a touch
+                // forward so the near plane never eats the view when the
+                // capsule presses against a wall. No pull-in needed: the
+                // third-person body is hidden, nothing can occlude us.
+                transform.position = Target.transform.position + Vector3.up * 1.62f
+                                    + (rot * Vector3.forward) * 0.1f;
+                transform.rotation = rot;
+                if (!Mathf.Approximately(_cam.fieldOfView, FovFpp))
+                    _cam.fieldOfView = FovFpp;
+                return;
+            }
+
+            if (!Mathf.Approximately(_cam.fieldOfView, Fov))
+                _cam.fieldOfView = Fov;
+
             Vector3 pivot = Target.transform.position + Vector3.up * Height
                           + (rot * Vector3.right) * Shoulder;
             Vector3 back = -(rot * Vector3.forward);

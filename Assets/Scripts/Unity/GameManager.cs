@@ -100,6 +100,11 @@ namespace LastRing.Unity
         private Vector3 _localSnapPos;
         private float _vehInputAcc;
 
+        /// <summary>First-person view (TPP/FPP toggle: V key on desktop, the
+        /// FPP button top-right on touch). Persisted so a phone remembers.</summary>
+        public bool Fpp;
+        private Transform _fpView;   // first-person arms + gun, parented to the camera
+
         /* ================================================================
          *  Lifecycle
          * ================================================================ */
@@ -110,6 +115,7 @@ namespace LastRing.Unity
             Application.targetFrameRate = 60;
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             InputManager.TouchMode = Application.isMobilePlatform;
+            Fpp = PlayerPrefs.GetInt("fpp", 0) == 1;
             PlayerName = "Player" + UnityEngine.Random.Range(100, 999);
 
             Sfx.Init(gameObject);
@@ -131,12 +137,14 @@ namespace LastRing.Unity
             ZoneRenderer.Create(transform);
             Discovery.StartListening();
 
-            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.50f, 0.54f, 0.60f);
+            // Skybox-driven ambient: the sky colours every surface softly
+            // (PUBGM/CODM look) instead of a flat grey fill.
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox;
+            RenderSettings.ambientIntensity = 1.0f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Exponential;
-            RenderSettings.fogDensity = 0.0055f;
-            RenderSettings.fogColor = new Color(0.62f, 0.72f, 0.85f);
+            RenderSettings.fogDensity = 0.0045f;
+            RenderSettings.fogColor = new Color(0.66f, 0.76f, 0.88f);
 
             Status = "";
         }
@@ -152,21 +160,49 @@ namespace LastRing.Unity
             }
             cam.nearClipPlane = 0.1f;
             cam.farClipPlane = 400f;
-            // Solid colour matching the fog so the horizon melts into the sky.
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.62f, 0.72f, 0.85f);
+
+            // Procedural sky (gradient + sun disc) instead of a flat colour —
+            // the single biggest "real game" upgrade. Fx.Sky ships the
+            // shader through Resources so it survives player builds.
+            var skyMat = Fx.Sky();
+            if (skyMat != null)
+            {
+                skyMat.SetFloat("_SunSize", 0.035f);
+                skyMat.SetFloat("_SunSizeConvergence", 3.5f);
+                skyMat.SetFloat("_AtmosphereThickness", 1.15f);
+                skyMat.SetFloat("_Exposure", 1.05f);
+                skyMat.SetColor("_SkyTint", new Color(0.55f, 0.66f, 0.82f));
+                skyMat.SetColor("_GroundColor", new Color(0.36f, 0.40f, 0.34f));
+                RenderSettings.skybox = skyMat;
+                cam.clearFlags = CameraClearFlags.Skybox;
+            }
+            else
+            {
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.66f, 0.76f, 0.88f);
+            }
             _rig = cam.GetComponent<CameraRig>();
             if (_rig == null) _rig = cam.gameObject.AddComponent<CameraRig>();
+
+            // Mobile graphics budget: soft shadows at a sane distance, 2x MSAA
+            // on phones / 4x on desktop, uncapped (targetFrameRate owns it).
+            QualitySettings.shadows = ShadowQuality.All;
+            QualitySettings.shadowDistance = Application.isMobilePlatform ? 70f : 110f;
+            QualitySettings.shadowResolution = ShadowResolution.Medium;
+            QualitySettings.antiAliasing = Application.isMobilePlatform ? 2 : 4;
+            QualitySettings.vSyncCount = 0;
 
             if (FindFirstObjectByType<Light>() == null)
             {
                 var sun = new GameObject("Sun");
                 var light = sun.AddComponent<Light>();
                 light.type = LightType.Directional;
-                light.intensity = 1.05f;
-                light.color = new Color(1f, 0.96f, 0.90f);
-                light.shadows = LightShadows.Hard;      // cheap, huge visual gain
-                light.shadowStrength = 0.75f;
+                light.intensity = 1.15f;
+                light.color = new Color(1f, 0.955f, 0.88f);
+                light.shadows = LightShadows.Soft;      // CODM-style soft contact shadows
+                light.shadowStrength = 0.82f;
+                light.shadowBias = 0.035f;
+                light.shadowNormalBias = 0.35f;
                 sun.transform.rotation = Quaternion.Euler(52f, -38f, 0f);
             }
         }
@@ -193,6 +229,14 @@ namespace LastRing.Unity
 
             float dt = Mathf.Min(Time.deltaTime, 0.1f);
             InputManager.Sample();
+
+            // TPP/FPP view toggle (V key; the touch button calls ToggleFpp
+            // directly from the HUD).
+            if (InputManager.FppQueued)
+            {
+                InputManager.FppQueued = false;
+                ToggleFpp();
+            }
 
             // Sink-report instrumentation: F4 drops the character inside the
             // central platform (the old guaranteed trigger) and a 10 Hz Y
@@ -1630,6 +1674,10 @@ namespace LastRing.Unity
                 bool riding = DrivingVehicle >= 0;
                 _rig.Distance = riding ? 6.6f : 4.6f;
                 _rig.Height = riding ? 2.3f : 1.55f;
+                // FPP applies on foot only — at the wheel the hull owns the
+                // view. Also keeps body/viewmodel state in sync every frame.
+                _rig.Fpp = Fpp && !riding && Local != null && Mode != AppMode.Menu;
+                SyncViewState();
             }
 
             UpdateEnterHint();
@@ -1707,8 +1755,7 @@ namespace LastRing.Unity
         {
             if (Local == null) return;
             Local.Driving = riding;
-            if (Local.Visual != null && Local.Visual.gameObject.activeSelf == riding)
-                Local.Visual.gameObject.SetActive(!riding);
+            SyncViewState();
 
             if (riding)
             {
@@ -1724,6 +1771,93 @@ namespace LastRing.Unity
             if (Local.Ctrl != null) Local.Ctrl.enabled = false;
             Local.transform.position = p;
             if (Local.Ctrl != null) Local.Ctrl.enabled = true;
+        }
+
+        /// <summary>The third-person body shows only on foot and out of FPP;
+        /// the first-person arms/gun show only while FPP is active and not
+        /// driving (the hull owns the view at the wheel). Cheap enough to
+        /// run every frame; also called from ToggleFpp/SetRiding.</summary>
+        private void SyncViewState()
+        {
+            if (Local != null && Local.Visual != null)
+            {
+                bool showBody = DrivingVehicle < 0 && !Fpp;
+                if (Local.Visual.gameObject.activeSelf != showBody)
+                    Local.Visual.gameObject.SetActive(showBody);
+            }
+
+            bool showView = Fpp && DrivingVehicle < 0 && Local != null
+                            && Mode != AppMode.Menu;
+            if (showView) EnsureFpView();
+            if (_fpView != null && _fpView.gameObject.activeSelf != showView)
+                _fpView.gameObject.SetActive(showView);
+        }
+
+        /// <summary>TPP ↔ FPP. Persisted; the HUD button calls this directly,
+        /// the desktop V key arrives via InputManager.FppQueued.</summary>
+        public void ToggleFpp()
+        {
+            Fpp = !Fpp;
+            PlayerPrefs.SetInt("fpp", Fpp ? 1 : 0);
+            PlayerPrefs.Save();
+            SyncViewState();
+        }
+
+        /// <summary>Blocky first-person arms + rifle parented to the camera —
+        /// same primitive art style as the rest of the world. Built once,
+        /// toggled with SyncViewState.</summary>
+        private void EnsureFpView()
+        {
+            if (_fpView != null || _rig == null) return;
+            var root = new GameObject("FpView").transform;
+            root.SetParent(_rig.transform, false);
+            root.localPosition = Vector3.zero;
+            root.localRotation = Quaternion.identity;
+
+            void Part(string name, Vector3 localPos, Vector3 scale, Color c,
+                      Vector3? euler = null)
+            {
+                var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                go.name = name;
+                Destroy(go.GetComponent<Collider>()); // viewmodel never collides
+                go.transform.SetParent(root, false);
+                go.transform.localPosition = localPos;
+                go.transform.localEulerAngles = euler ?? Vector3.zero;
+                go.transform.localScale = scale;
+                go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
+            }
+
+            var gun = new Color(0.14f, 0.14f, 0.16f);
+            var gunDark = new Color(0.09f, 0.09f, 0.10f);
+            var sleeve = new Color(0.17f, 0.19f, 0.24f);
+            var skin = new Color(0.86f, 0.65f, 0.50f);
+
+            // Rifle: receiver, barrel, magazine, stock, iron sights.
+            Part("gun", new Vector3(0.17f, -0.17f, 0.44f),
+                new Vector3(0.07f, 0.13f, 0.56f), gun);
+            Part("barrel", new Vector3(0.17f, -0.145f, 0.78f),
+                new Vector3(0.045f, 0.045f, 0.16f), gunDark);
+            Part("mag", new Vector3(0.17f, -0.30f, 0.40f),
+                new Vector3(0.055f, 0.16f, 0.10f), gunDark, new Vector3(12f, 0f, 0f));
+            Part("stock", new Vector3(0.17f, -0.19f, 0.14f),
+                new Vector3(0.06f, 0.10f, 0.20f), gun);
+            Part("sight", new Vector3(0.17f, -0.085f, 0.40f),
+                new Vector3(0.05f, 0.05f, 0.16f), gunDark);
+            Part("sightPost", new Vector3(0.17f, -0.055f, 0.62f),
+                new Vector3(0.014f, 0.05f, 0.014f), gunDark);
+
+            // Arms reaching up from the bottom of the frame to the grip.
+            Part("armR", new Vector3(0.21f, -0.36f, 0.24f),
+                new Vector3(0.09f, 0.09f, 0.34f), sleeve, new Vector3(-38f, -8f, 0f));
+            Part("armL", new Vector3(0.05f, -0.38f, 0.36f),
+                new Vector3(0.09f, 0.09f, 0.40f), sleeve, new Vector3(-32f, 24f, 0f));
+            Part("handR", new Vector3(0.18f, -0.25f, 0.33f),
+                new Vector3(0.075f, 0.075f, 0.075f), skin);
+            Part("handL", new Vector3(0.14f, -0.25f, 0.55f),
+                new Vector3(0.075f, 0.075f, 0.075f), skin);
+
+            _fpView = root;
+            root.gameObject.SetActive(false);
         }
 
         private static void SetRiderVisible(PlayerVisual v, bool visible)

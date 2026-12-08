@@ -14,7 +14,12 @@ namespace LastRing.Unity
 
         // styles (created lazily inside OnGUI)
         private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _center;
-        private Texture2D _white, _circle;
+        private Texture2D _white, _circle, _vig;
+        private Texture2D _btnBg, _btnBgHover, _btnBgActive;
+
+        /// <summary>Amber edge accent used by every combat panel (CODM-style
+        /// frames read better than plain black boxes).</summary>
+        private static readonly Color Accent = new Color(1f, 0.72f, 0.18f);
 
         // minimap
         private Texture2D _mapTex;
@@ -328,14 +333,35 @@ namespace LastRing.Unity
                 DrawRect(new Rect(0, 0, w, h), new Color(0.85f, 0.1f, 0.1f,
                     Mathf.Clamp01(_gm.DamageFlash) * 0.32f));
 
+            // Vignette under every HUD element — dark corners, clear centre.
+            if (_vig != null)
+            {
+                var oldC = GUI.color;
+                GUI.color = Color.white;
+                GUI.DrawTexture(new Rect(0, 0, w, h), _vig);
+                GUI.color = oldC;
+            }
+
             // Crosshair
             if (local.Alive && !local.DisplayDowned && _gm.State == GameState.Playing)
             {
                 float cx = w * 0.5f, cy = h * 0.5f;
-                DrawRect(new Rect(cx - 1.5f, cy - 12f, 3f, 8f), Color.white);
-                DrawRect(new Rect(cx - 1.5f, cy + 4f, 3f, 8f), Color.white);
-                DrawRect(new Rect(cx - 12f, cy - 1.5f, 8f, 3f), Color.white);
-                DrawRect(new Rect(cx + 4f, cy - 1.5f, 8f, 3f), Color.white);
+                // 4 arms + centre dot, each outlined dark so the reticle
+                // reads against sky, walls and ground alike.
+                var dark = new Color(0f, 0f, 0f, 0.65f);
+                Rect[] arms =
+                {
+                    new Rect(cx - 1.5f, cy - 13f, 3f, 9f),
+                    new Rect(cx - 1.5f, cy + 4f, 3f, 9f),
+                    new Rect(cx - 13f, cy - 1.5f, 9f, 3f),
+                    new Rect(cx + 4f, cy - 1.5f, 9f, 3f),
+                };
+                foreach (var a in arms)
+                    DrawRect(new Rect(a.x - 1f, a.y - 1f, a.width + 2f, a.height + 2f), dark);
+                foreach (var a in arms)
+                    DrawRect(a, Color.white);
+                DrawRect(new Rect(cx - 3f, cy - 3f, 6f, 6f), dark);
+                DrawRect(new Rect(cx - 1.5f, cy - 1.5f, 3f, 3f), Color.white);
 
                 if (_gm.Hitmarker > 0f)
                 {
@@ -355,10 +381,14 @@ namespace LastRing.Unity
             float hp = Mathf.Max(0f, local.DisplayHp);
             float hpFrac = hp / Rules.PlayerMaxHp;
             var hpRect = new Rect(24, h - 66, 300, 30);
-            DrawRect(hpRect, new Color(0, 0, 0, 0.55f));
+            DrawPanel(hpRect);
             var hpCol = Color.Lerp(new Color(0.95f, 0.25f, 0.2f), new Color(0.3f, 0.9f, 0.35f), hpFrac);
             DrawRect(new Rect(hpRect.x + 2, hpRect.y + 2, (hpRect.width - 4) * hpFrac, hpRect.height - 4), hpCol);
-            GUI.Label(new Rect(hpRect.x + 8, hpRect.y - 2, 120, 34), Mathf.CeilToInt(hp).ToString(), _h1);
+            string hpTxt = Mathf.CeilToInt(hp).ToString();
+            var hpShadow = new GUIStyle(_h1);
+            hpShadow.normal.textColor = new Color(0f, 0f, 0f, 0.7f);
+            GUI.Label(new Rect(hpRect.x + 9, hpRect.y - 1, 120, 34), hpTxt, hpShadow);
+            GUI.Label(new Rect(hpRect.x + 8, hpRect.y - 2, 120, 34), hpTxt, _h1);
 
             // Armor (vest durability) above the weapon slots
             int armorLvl = local.DisplayArmorLevel;
@@ -367,7 +397,7 @@ namespace LastRing.Unity
                 float maxA = Rules.ArmorMaxHp[armorLvl];
                 float aFrac = maxA > 0f ? Mathf.Clamp01(local.DisplayArmorHp / maxA) : 0f;
                 var vr = new Rect(24, h - 134, 300, 15);
-                DrawRect(vr, new Color(0, 0, 0, 0.55f));
+                DrawPanel(vr, 0.5f);
                 DrawRect(new Rect(vr.x + 1, vr.y + 1, (vr.width - 2) * aFrac, vr.height - 2),
                     new Color(0.3f, 0.8f, 0.95f));
                 var vs = new GUIStyle(_small);
@@ -387,7 +417,7 @@ namespace LastRing.Unity
                 string ammo = local.IsReloading ? "RELOADING" :
                     $"{local.DisplayAmmo} / {local.DisplayReserve}";
                 var ar = new Rect(w - 250, h - 78, 226, 52);
-                DrawRect(ar, new Color(0, 0, 0, 0.5f));
+                DrawPanel(ar, 0.5f);
                 var amStyle = new GUIStyle(_h1);
                 amStyle.fontSize = local.IsReloading ? 26 : 38;
                 amStyle.alignment = TextAnchor.MiddleCenter;
@@ -404,7 +434,7 @@ namespace LastRing.Unity
 
                 // Utility row: grenades / medkits / credits
                 var ur = new Rect(w - 250, h - 146, 226, 28);
-                DrawRect(ur, new Color(0, 0, 0, 0.5f));
+                DrawPanel(ur, 0.5f);
                 DrawUtilityCell(ur.x + 4, ur.y + 4, 70, 20,
                     "G " + local.DisplayGrenades,
                     local.DisplayGrenades > 0 ? new Color(0.5f, 0.95f, 0.45f)
@@ -418,7 +448,7 @@ namespace LastRing.Unity
 
                 // Class ability chip: ability name + READY / countdown / ACTIVE
                 var abr = new Rect(w - 250, h - 208, 226, 26);
-                DrawRect(abr, new Color(0, 0, 0, 0.5f));
+                DrawPanel(abr, 0.5f);
                 var abs = new GUIStyle(_small);
                 abs.fontSize = 15;
                 abs.alignment = TextAnchor.MiddleLeft;
@@ -441,7 +471,7 @@ namespace LastRing.Unity
                 {
                     float hFrac = 1f - Mathf.Clamp01(healLeft / Rules.MedkitChannel);
                     var cr = new Rect(w - 250, h - 166, 226, 14);
-                    DrawRect(cr, new Color(0, 0, 0, 0.55f));
+                    DrawPanel(cr, 0.5f);
                     DrawRect(new Rect(cr.x + 2, cr.y + 2, (cr.width - 4) * hFrac, cr.height - 4),
                         new Color(0.4f, 0.95f, 0.5f));
                     var hs = new GUIStyle(_small);
@@ -454,7 +484,7 @@ namespace LastRing.Unity
             // Top-center: alive counts + timer
             GetAlive(out int aAlive, out int bAlive, out int aTotal, out int bTotal);
             var topRect = new Rect(w * 0.5f - 190, 12, 380, 44);
-            DrawRect(topRect, new Color(0, 0, 0, 0.45f));
+            DrawPanel(topRect, 0.5f);
             var al = new GUIStyle(_label); al.fontSize = 26; al.alignment = TextAnchor.MiddleLeft;
             al.normal.textColor = new Color(0.45f, 0.7f, 1f);
             var bl = new GUIStyle(al); bl.alignment = TextAnchor.MiddleRight;
@@ -645,6 +675,10 @@ namespace LastRing.Unity
             // Pause button (top-right corner)
             if (Button(new Rect(w - 76, 12, 60, 44), "II", _btn))
                 _gm.Paused = true;
+
+            // TPP/FPP view toggle — CODM-style switch, left of pause.
+            if (Button(new Rect(w - 152, 12, 68, 44), _gm.Fpp ? "TPP" : "FPP", _btn))
+                _gm.ToggleFpp();
         }
 
         private float ModeReloadLeft(LocalPlayer p)
@@ -881,7 +915,7 @@ namespace LastRing.Unity
                 _mapNextUpdate = Time.time + 0.2f;
                 UpdateMinimap();
             }
-            DrawRect(r, new Color(0, 0, 0, 0.55f));
+            DrawPanel(r, 0.6f);
             GUI.DrawTexture(new Rect(r.x + 3, r.y + 3, r.width - 6, r.height - 6), _mapTex);
 
             var st = new GUIStyle(_small);
@@ -1121,6 +1155,35 @@ namespace LastRing.Unity
                     }
                 _circle.Apply();
             }
+            if (_vig == null)
+            {
+                // Radial vignette: transparent centre, dark corners — a cheap
+                // "lens" that ties the frame together like a console shooter.
+                const int vs = 128;
+                _vig = new Texture2D(vs, vs, TextureFormat.RGBA32, false);
+                for (int y = 0; y < vs; y++)
+                    for (int x = 0; x < vs; x++)
+                    {
+                        float dx = (x - (vs - 1) * 0.5f) / (vs * 0.5f);
+                        float dy = (y - (vs - 1) * 0.5f) / (vs * 0.5f);
+                        float d = Mathf.Sqrt(dx * dx + dy * dy);
+                        float a = Mathf.Clamp01((d - 0.55f) / 0.45f);
+                        a = a * a * 0.55f;
+                        _vig.SetPixel(x, y, new Color(0.02f, 0.02f, 0.04f, a));
+                    }
+                _vig.Apply();
+            }
+            if (_btnBg == null) _btnBg = MakeFlat(new Color(0.07f, 0.09f, 0.13f, 0.92f));
+            if (_btnBgHover == null) _btnBgHover = MakeFlat(new Color(0.13f, 0.17f, 0.24f, 0.96f));
+            if (_btnBgActive == null) _btnBgActive = MakeFlat(new Color(0.04f, 0.05f, 0.08f, 0.96f));
+        }
+
+        private static Texture2D MakeFlat(Color c)
+        {
+            var t = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            t.SetPixel(0, 0, c);
+            t.Apply();
+            return t;
         }
 
         private void BuildStylesIfNeeded()
@@ -1153,6 +1216,20 @@ namespace LastRing.Unity
 
             _btn = new GUIStyle(GUI.skin.button) { fontSize = 24, fontStyle = FontStyle.Bold };
             _btnBig = new GUIStyle(GUI.skin.button) { fontSize = 30, fontStyle = FontStyle.Bold };
+
+            // Dark glass buttons instead of the stock light-grey skin ones.
+            foreach (var s in new[] { _btn, _btnBig })
+            {
+                s.normal.background = _btnBg;
+                s.normal.textColor = Color.white;
+                s.hover.background = _btnBgHover;
+                s.hover.textColor = new Color(1f, 0.85f, 0.4f);
+                s.active.background = _btnBgActive;
+                s.active.textColor = new Color(1f, 0.72f, 0.18f);
+                s.focused.background = _btnBgHover;
+                s.focused.textColor = Color.white;
+                s.padding = new RectOffset(14, 14, 8, 8);
+            }
         }
 
         private GUIStyle BadLabel()
@@ -1173,6 +1250,17 @@ namespace LastRing.Unity
             GUI.color = c;
             GUI.DrawTexture(r, _white);
             GUI.color = old;
+        }
+
+        /// <summary>Near-black glass panel with a thin amber edge — the
+        /// frame every combat readout sits in (CODM-style).</summary>
+        private void DrawPanel(Rect r, float alpha = 0.55f)
+        {
+            DrawRect(r, new Color(0.03f, 0.04f, 0.06f, alpha));
+            DrawRect(new Rect(r.x, r.y, r.width, 1.5f),
+                new Color(Accent.r, Accent.g, Accent.b, 0.6f));
+            DrawRect(new Rect(r.x, r.yMax - 1.5f, r.width, 1.5f),
+                new Color(Accent.r, Accent.g, Accent.b, 0.3f));
         }
 
         private void DrawCircle(Vector2 c, float radius, Color col)

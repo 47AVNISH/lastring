@@ -50,7 +50,27 @@ namespace LastRing.Unity
             var gmat = Fx.Std(Color.white);
             gmat.mainTexture = MakeGroundTexture();
             gmat.mainTextureScale = new Vector2(10f, 10f);
+            gmat.SetFloat("_Glossiness", 0.06f);   // dry grass, not plastic
             ground.GetComponent<Renderer>().sharedMaterial = gmat;
+
+            // Roads: two asphalt strips crossing the arena with dashed lane
+            // markings — visual only (colliders stripped) so movement and
+            // ground queries never notice them, but the map reads like a
+            // real place from the air and on foot.
+            float roadLen = half * 2f;
+            MakeDecal(PrimitiveType.Cube, "road_x", new Vector3(0f, 0.012f, 0f),
+                new Vector3(roadLen, 0.024f, 7f), ColorFrom(0x3A3E44),
+                Quaternion.identity, 0.08f);
+            MakeDecal(PrimitiveType.Cube, "road_z", new Vector3(0f, 0.014f, 0f),
+                new Vector3(7f, 0.024f, roadLen), ColorFrom(0x3A3E44),
+                Quaternion.identity, 0.08f);
+            var laneCol = new Color(0.93f, 0.88f, 0.62f);
+            for (float x = -half + 6f; x < half - 4f; x += 9f)
+                MakeDecal(PrimitiveType.Cube, "lane", new Vector3(x, 0.03f, 0f),
+                    new Vector3(3.2f, 0.02f, 0.35f), laneCol, Quaternion.identity, 0.05f);
+            for (float z = -half + 6f; z < half - 4f; z += 9f)
+                MakeDecal(PrimitiveType.Cube, "lane", new Vector3(0f, 0.032f, z),
+                    new Vector3(0.35f, 0.02f, 3.2f), laneCol, Quaternion.identity, 0.05f);
 
             // Border walls (with a darker cap so the rim reads against the sky).
             float wallH = 7f, wallT = 2f, span = half * 2f + wallT * 2f;
@@ -144,11 +164,11 @@ namespace LastRing.Unity
                         var offZ = brot * new Vector3(0f, wy, side * (d * 0.5f + 0.03f));
                         Make(PrimitiveType.Cube, "window",
                             new Vector3(x + offZ.x, offZ.y, z + offZ.z),
-                            new Vector3(w * 0.76f, 1.15f, 0.1f), WindowCol, brot);
+                            new Vector3(w * 0.76f, 1.15f, 0.1f), WindowCol, brot, 0.9f, 0.15f);
                         var offX = brot * new Vector3(side * (w * 0.5f + 0.03f), wy, 0f);
                         Make(PrimitiveType.Cube, "window",
                             new Vector3(x + offX.x, offX.y, z + offX.z),
-                            new Vector3(0.1f, 1.15f, d * 0.76f), WindowCol, brot);
+                            new Vector3(0.1f, 1.15f, d * 0.76f), WindowCol, brot, 0.9f, 0.15f);
                     }
                 }
 
@@ -173,7 +193,7 @@ namespace LastRing.Unity
                 float s = rng.Range(1.2f, 2.2f);
                 Make(PrimitiveType.Cube, "crate_" + i, new Vector3(x, s * 0.5f, z),
                     new Vector3(s, s, s), ColorFrom(CratePalette[rng.Range(0, CratePalette.Length)]),
-                    Quaternion.Euler(0f, rng.Range(0f, 90f), 0f));
+                    Quaternion.Euler(0f, rng.Range(0f, 90f), 0f), 0.3f);
                 AddObstacle(x, z, s + 0.6f, s + 0.6f, s); // inflated: rotation grows footprint
             }
 
@@ -188,7 +208,7 @@ namespace LastRing.Unity
                 Make(PrimitiveType.Sphere, "canopy_" + i, new Vector3(x, 4.6f, z),
                     new Vector3(4.4f, 3.6f, 4.4f),
                     ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
-                    Quaternion.identity);
+                    Quaternion.identity, 0.3f);
             }
 
             // A few low walls for mid-range cover
@@ -202,6 +222,22 @@ namespace LastRing.Unity
                 Make(PrimitiveType.Cube, "lowwall_" + i, new Vector3(x, 0.8f, z),
                     size, ColorFrom(0x70757E), Quaternion.identity);
                 AddObstacle(x, z, size.x + 0.5f, size.z + 0.5f, 1.6f);
+            }
+
+            // Rocks — natural squashed shapes break up the boxiness and give
+            // solid mid-range cover. Placed LAST so the rng stream feeding
+            // buildings/crates/trees stays byte-identical to older builds.
+            for (int i = 0; i < 14; i++)
+            {
+                float x = rng.Range(-half + 6f, half - 6f);
+                float z = rng.Range(-half + 6f, half - 6f);
+                if (Mathf.Abs(x) < 12f && Mathf.Abs(z) < 12f) continue;
+                float s = rng.Range(1.3f, 2.8f);
+                var rockCol = ColorFrom(0x6E6A63 + rng.Range(0, 3) * 0x080808);
+                Make(PrimitiveType.Sphere, "rock_" + i, new Vector3(x, s * 0.32f, z),
+                    new Vector3(s, s * 0.7f, s * rng.Range(0.8f, 1.2f)), rockCol,
+                    Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.12f);
+                AddObstacle(x, z, s + 0.4f, s + 0.4f, s * 0.67f);
             }
         }
 
@@ -270,7 +306,7 @@ namespace LastRing.Unity
         }
 
         private static GameObject Make(PrimitiveType type, string name, Vector3 pos,
-            Vector3 scale, Color color, Quaternion rot)
+            Vector3 scale, Color color, Quaternion rot, float smooth = -1f, float metal = 0f)
         {
             var go = GameObject.CreatePrimitive(type);
             go.name = name;
@@ -278,16 +314,37 @@ namespace LastRing.Unity
             go.transform.position = pos;
             go.transform.rotation = rot;
             go.transform.localScale = scale;
-            go.GetComponent<Renderer>().sharedMaterial = Mat(color);
+            go.GetComponent<Renderer>().sharedMaterial = Mat(color, smooth, metal);
             return go;
         }
 
-        private static Material Mat(Color c)
+        /// <summary>Visual-only geometry (road strips, lane markings): the
+        /// collider is disabled immediately and destroyed, so ground probes,
+        /// sweeps and bullets never see a 2 cm strip sticking out of the
+        /// floor.</summary>
+        private static GameObject MakeDecal(PrimitiveType type, string name, Vector3 pos,
+            Vector3 scale, Color color, Quaternion rot, float smooth = -1f, float metal = 0f)
         {
-            int key = c.r.GetHashCode() ^ c.g.GetHashCode() << 8 ^ c.b.GetHashCode() << 16;
+            var go = Make(type, name, pos, scale, color, rot, smooth, metal);
+            var col = go.GetComponent<Collider>();
+            if (col != null)
+            {
+                col.enabled = false;         // leaves the physics world at once
+                Object.Destroy(col);
+            }
+            return go;
+        }
+
+        private static Material Mat(Color c, float smooth = -1f, float metal = 0f)
+        {
+            if (smooth < 0f) smooth = 0.18f;  // default: slightly satin paint
+            int key = c.r.GetHashCode() ^ c.g.GetHashCode() << 8 ^ c.b.GetHashCode() << 16
+                    ^ (int)(smooth * 1023f) << 20 ^ (int)(metal * 1023f) << 27;
             if (!Mats.TryGetValue(key, out var m))
             {
                 m = Fx.Std(c);
+                m.SetFloat("_Glossiness", smooth);
+                m.SetFloat("_Metallic", metal);
                 Mats[key] = m;
             }
             return m;

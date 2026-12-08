@@ -12,12 +12,30 @@ namespace LastRing.Unity
     {
         private static Material _std;
         private static Material _sprite;
+        private static Material _sky;
 
         /// <summary>Opaque tinted material (Standard shader).</summary>
         public static Material Std(Color c)
         {
             if (_std == null) _std = Load("fx_standard", "Standard");
             return new Material(_std) { color = c };
+        }
+
+        /// <summary>Procedural skybox material (gradient + sun disc). Null
+        /// only if the shader truly isn't there — callers fall back to a
+        /// solid clear colour.</summary>
+        public static Material Sky()
+        {
+            if (_sky == null)
+            {
+                _sky = Resources.Load<Material>("fx_sky");
+                if (_sky == null)
+                {
+                    var shader = Shader.Find("Skybox/Procedural");
+                    if (shader != null) _sky = new Material(shader);
+                }
+            }
+            return _sky == null ? null : new Material(_sky);
         }
 
         /// <summary>Transparent tinted material (Sprites/Default shader).</summary>

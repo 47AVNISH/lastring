@@ -129,6 +129,7 @@ namespace LastRing.Unity
         public static int BuyQueued = -1;  // Alpha1-5 / menu row → offer index
         public static bool BuyMenuOpen;    // last frame: hint found a station
         public static bool AbilityQueued;  // C key / ability button press
+        public static bool FppQueued;      // V key: TPP/FPP view toggle
         public static bool Sprint;
 
         public static bool TouchMode;
@@ -209,6 +210,7 @@ namespace LastRing.Unity
                 GrenadeQueued = MedkitQueued = ReviveQueued = EnterQueued = false;
                 BuyQueued = -1;
                 AbilityQueued = false;
+                FppQueued = false;
                 return;
             }
 
@@ -243,6 +245,7 @@ namespace LastRing.Unity
             if (Input.GetKeyDown(KeyCode.F)) ReviveQueued = true;
             if (Input.GetKeyDown(KeyCode.E)) EnterQueued = true;
             if (Input.GetKeyDown(KeyCode.C)) AbilityQueued = true; // class ability
+            if (Input.GetKeyDown(KeyCode.V)) FppQueued = true;     // TPP/FPP view
             // Buy menu: keys 1-5 map straight into the offers array.
             for (int i = 0; i < Rules.BuyOffers.Length; i++)
                 if (Input.GetKeyDown(KeyCode.Alpha1 + i)) BuyQueued = i;

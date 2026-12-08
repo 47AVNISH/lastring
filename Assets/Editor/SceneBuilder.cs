@@ -119,6 +119,7 @@ namespace LastRing.EditorTools
                 AssetDatabase.CreateFolder("Assets", "Resources");
             EnsureMaterial("Assets/Resources/fx_standard.mat", "Standard");
             EnsureMaterial("Assets/Resources/fx_sprite.mat", "Sprites/Default");
+            EnsureMaterial("Assets/Resources/fx_sky.mat", "Skybox/Procedural");
         }
 
         private static void EnsureMaterial(string path, string shaderName)
