@@ -797,6 +797,10 @@ namespace LastRing.Core
         /// <summary>End the match immediately (e.g. a team quit mid-game).</summary>
         public void Forfeit(Team winner) => EndMatch(winner, EndReason.Elimination);
 
+        /// <summary>Public route to the private BackToLobby: used by the
+        /// host's results screen (PLAY AGAIN) to reset for the next round.</summary>
+        public void ReturnToLobby() => BackToLobby();
+
         public void EndMatch(Team winner, EndReason reason)
         {
             if (State != GameState.Playing) return;

@@ -21,11 +21,19 @@ namespace LastRing.Unity
         /// frames read better than plain black boxes).</summary>
         private static readonly Color Accent = new Color(1f, 0.72f, 0.18f);
 
+        /// <summary>Default roster/stat text colour (soft white-grey so the
+        /// amber accent stays the loudest thing on a panel).</summary>
+        private static readonly Color LabelC = new Color(0.82f, 0.85f, 0.9f);
+
         // minimap
         private Texture2D _mapTex;
         private Color32[] _mapBase;
         private const int MapRes = 160;
         private float _mapNextUpdate;
+
+        // ADS scope overlay + settings screen state
+        private Texture2D _scope;
+        private bool _settingsOpen;
 
         private void Awake()
         {
@@ -65,12 +73,23 @@ namespace LastRing.Unity
                     DrawCombatHud(w, h);
                     if (InputManager.TouchMode && _gm.Local != null) DrawTouchControls(w, h);
 
+                    // Post-match results cover the combat HUD; the scoreboard
+                    // (TAB / K-D button) sits on top during live play.
+                    if (_gm.State == GameState.Finished && !_gm.Solo) DrawResults(w, h);
+                    else if (ShowScoreboard()) DrawScoreboard(w, h);
+
                     if (_gm.Local == null) DrawConnecting(w, h);
                     else if (_gm.State == GameState.Lobby && _gm.Mode == AppMode.Host) DrawHostLobby(w, h);
                     else if (_gm.State == GameState.Lobby) DrawClientLobby(w, h);
 
                     if (_gm.Paused) DrawPause(w, h);
                 }
+
+                // Settings is the top-most layer (menu or pause beneath);
+                // leaving the pause screen closes it automatically.
+                if (_settingsOpen && _gm.Mode != AppMode.Menu && !_gm.Paused)
+                    _settingsOpen = false;
+                if (_settingsOpen) DrawSettings(w, h);
             }
             finally
             {
@@ -84,14 +103,32 @@ namespace LastRing.Unity
         {
             Dim(0.55f);
 
+            float cx = w * 0.5f;
+            float bw = 380f, bh = 58f;
+
             GUI.Label(new Rect(0, h * 0.10f, w, 90), Rules.GameName, _title);
+            // Amber accent bar under the title (CODM-style underscore).
+            DrawRect(new Rect(cx - 160, h * 0.10f + 84, 320, 4),
+                new Color(Accent.r, Accent.g, Accent.b, 0.85f));
+            // Version tag, top-right — the build identifies itself.
+            GUI.Label(new Rect(w - 176, 14, 162, 30), "v" + Application.version, _small);
             if (_gm.Status.Length > 0)
-                GUI.Label(new Rect(0, h * 0.10f + 88, w, 30), _gm.Status,
+                GUI.Label(new Rect(0, h * 0.10f + 94, w, 30), _gm.Status,
                     _gm.Status.StartsWith("Join failed") || _gm.Status.StartsWith("Disconnected")
                         ? BadLabel() : _center);
 
-            float cx = w * 0.5f;
-            float bw = 380f, bh = 58f;
+            // Framed glass panel behind the form — sized to the content so
+            // the settings button and room list stay inside the frame.
+            var rooms = Discovery.RecentRooms();
+            float formTop = h * 0.30f;
+            float roomsBottom = formTop + 70f + (bh + 8f) * 3f + 14f + 28f
+                              + (rooms.Count > 0 ? (bh + 8f) * rooms.Count + 8f : 0f)
+                              + 50f;
+            DrawPanel(new Rect(cx - bw * 0.5f - 24, formTop - 54,
+                bw + 48, roomsBottom - (formTop - 54)), 0.55f);
+
+            // While settings is open the menu beneath is display-only.
+            GUI.enabled = !_settingsOpen;
 
             // Name
             GUI.Label(new Rect(cx - bw * 0.5f, h * 0.30f, 110, bh), "NAME", _label);
@@ -107,9 +144,13 @@ namespace LastRing.Unity
                 "SOLO PRACTICE", _btnBig))
                 _gm.HostGame(solo: true);
 
-            // Discovered rooms
-            var rooms = Discovery.RecentRooms();
-            float ry = h * 0.30f + 70f + (bh + 8f) * 2f + 14f;
+            // Settings (sensitivity / volume / graphics)
+            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + (bh + 8f) * 2f, bw, bh),
+                "SETTINGS", _btnBig))
+                _settingsOpen = true;
+
+            // Discovered rooms (fetched above for the panel sizing).
+            float ry = h * 0.30f + 70f + (bh + 8f) * 3f + 14f;
             if (rooms.Count > 0)
             {
                 GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 26), "GAMES ON THIS WIFI", _small);
@@ -138,6 +179,8 @@ namespace LastRing.Unity
                     _gm.JoinGame(_gm.ManualIp.Trim());
             }
 
+            GUI.enabled = true;
+
             GUI.Label(new Rect(0, h - 64f, w, 26),
                 "All players must be on the same WiFi. No internet needed.", _center);
             GUI.Label(new Rect(0, h - 36f, w, 26),
@@ -145,6 +188,151 @@ namespace LastRing.Unity
         }
 
         /* ================= connecting / lobbies ================= */
+
+        /// <summary>Post-match results: VICTORY / DEFEAT banner over the two
+        /// team rosters with K/D/DMG columns, plus PLAY AGAIN for the host.</summary>
+        private void DrawResults(float w, float h)
+        {
+            Dim(0.70f);
+
+            bool won = _gm.Sim.HasWinner && _gm.Sim.Winner == _gm.MyTeam;
+            float cx = w * 0.5f;
+
+            var big = new GUIStyle(_title);
+            big.fontSize = Mathf.RoundToInt(HudLayout.Scale * 64);
+            big.normal.textColor = won ? Accent : new Color(1f, 0.45f, 0.4f);
+            string headline = _gm.Sim.IsDraw ? "DRAW" : won ? "VICTORY" : "DEFEAT";
+            GUI.Label(new Rect(0, h * 0.08f, w, 90), headline, big);
+            GUI.Label(new Rect(0, h * 0.08f + 74, w, 30),
+                _gm.Sim.IsDraw ? "MUTUAL ELIMINATION"
+                    : _gm.Sim.Reason.ToString().ToUpper() + "  ·  "
+                      + TeamName(_gm.Sim.Winner) + " WIN", _center);
+
+            float panelW = Mathf.Min(640f, w - 40f);
+            float x = cx - panelW * 0.5f;
+            float y = h * 0.30f;
+            DrawPanel(new Rect(x - 14, y - 14, panelW + 28, 372), 0.55f);
+
+            var col = new GUIStyle(_center);
+            col.fontSize = Mathf.RoundToInt(HudLayout.Scale * 17);
+
+            foreach (Team team in new[] { Team.Alpha, Team.Bravo })
+            {
+                bool tWin = team == _gm.Sim.Winner;
+                var hs = new GUIStyle(col);
+                hs.normal.textColor = tWin ? Accent : LabelC;
+                hs.alignment = TextAnchor.MiddleLeft;
+                GUI.Label(new Rect(x + 6, y, panelW - 12, 30),
+                    TeamName(team) + (tWin ? "   WINNERS" : ""), hs);
+                y += 32f;
+
+                GUI.Label(new Rect(x + 6, y, panelW * 0.44f, 22), "PLAYER", hs);
+                var rs = new GUIStyle(hs);
+                rs.alignment = TextAnchor.MiddleRight;
+                GUI.Label(new Rect(x + panelW * 0.46f, y, panelW * 0.16f, 22), "K", rs);
+                GUI.Label(new Rect(x + panelW * 0.63f, y, panelW * 0.16f, 22), "D", rs);
+                GUI.Label(new Rect(x + panelW * 0.80f, y, panelW * 0.18f, 22), "DMG", rs);
+                y += 26f;
+
+                DrawRect(new Rect(x + 6, y - 3, panelW - 12, 1),
+                    new Color(1f, 1f, 1f, 0.10f));
+                y += 4f;
+
+                foreach (var p in _gm.Sim.Players)
+                {
+                    if (p.Team != team) continue;
+                    var s = _gm.StatOf(p.Id);
+                    var ps = new GUIStyle(hs);
+                    ps.normal.textColor = p.Id == _gm.MyId ? Color.white : LabelC;
+                    GUI.Label(new Rect(x + 6, y, panelW * 0.44f, 24), p.Name, ps);
+                    var ns = new GUIStyle(rs);
+                    ns.normal.textColor = ps.normal.textColor;
+                    GUI.Label(new Rect(x + panelW * 0.46f, y, panelW * 0.16f, 24), s.Kills.ToString(), ns);
+                    GUI.Label(new Rect(x + panelW * 0.63f, y, panelW * 0.16f, 24), s.Deaths.ToString(), ns);
+                    GUI.Label(new Rect(x + panelW * 0.80f, y, panelW * 0.18f, 24),
+                        Mathf.RoundToInt(s.Dmg).ToString(), ns);
+                    y += 26f;
+                }
+                y += 18f;
+            }
+
+            // Host runs the next round; clients wait for the host's restart
+            // (or the auto-lobby countdown).
+            if (_gm.Mode == AppMode.Host)
+            {
+                if (Button(new Rect(cx - 150, h - 120, 300, 60), "PLAY AGAIN", _btnBig))
+                    _gm.PlayAgain();
+            }
+            else
+            {
+                GUI.Label(new Rect(0, h - 116, w, 30),
+                    "Waiting for the host to start the next match…", _center);
+            }
+            if (Button(new Rect(cx - 150, h - 54, 300, 46), "BACK TO LOBBY", _btn))
+                _gm.BackToMenu();
+        }
+
+        /// <summary>Live scoreboard: TAB on desktop, the K/D button on touch.</summary>
+        private bool ShowScoreboard()
+        {
+            if (_gm.Sim == null || _gm.State != GameState.Playing) return false;
+            return InputManager.TouchMode ? InputManager.ScoreToggle : InputManager.ScoreHeld;
+        }
+
+        private void DrawScoreboard(float w, float h)
+        {
+            Dim(0.55f);
+            float cx = w * 0.5f;
+            float panelW = Mathf.Min(560f, w - 40f);
+            float x = cx - panelW * 0.5f;
+            float y = h * 0.16f;
+            DrawPanel(new Rect(x - 14, y - 14, panelW + 28, 388), 0.55f);
+
+            GUI.Label(new Rect(x, y, panelW, 40), "SCOREBOARD", _title);
+            y += 46f;
+
+            var col = new GUIStyle(_center);
+            col.fontSize = Mathf.RoundToInt(HudLayout.Scale * 17);
+            var hs = new GUIStyle(col);
+            hs.alignment = TextAnchor.MiddleLeft;
+
+            GUI.Label(new Rect(x + 6, y, panelW * 0.44f, 24), "PLAYER", hs);
+            var rs = new GUIStyle(hs);
+            rs.alignment = TextAnchor.MiddleRight;
+            GUI.Label(new Rect(x + panelW * 0.46f, y, panelW * 0.16f, 24), "K", rs);
+            GUI.Label(new Rect(x + panelW * 0.63f, y, panelW * 0.16f, 24), "D", rs);
+            GUI.Label(new Rect(x + panelW * 0.80f, y, panelW * 0.18f, 24), "DMG", rs);
+            y += 28f;
+            DrawRect(new Rect(x + 6, y, panelW - 12, 1), new Color(1f, 1f, 1f, 0.10f));
+            y += 6f;
+
+            foreach (Team team in new[] { Team.Alpha, Team.Bravo })
+            {
+                var ts = new GUIStyle(hs);
+                ts.normal.textColor = team == _gm.MyTeam ? Accent : LabelC;
+                GUI.Label(new Rect(x + 6, y, panelW, 24), TeamName(team), ts);
+                y += 24f;
+
+                foreach (var p in _gm.Sim.Players)
+                {
+                    if (p.Team != team) continue;
+                    var s = _gm.StatOf(p.Id);
+                    var ps = new GUIStyle(hs);
+                    ps.normal.textColor = p.Id == _gm.MyId ? Color.white : LabelC;
+                    GUI.Label(new Rect(x + 18, y, panelW * 0.44f, 24), p.Name, ps);
+                    var ns = new GUIStyle(rs);
+                    ns.normal.textColor = ps.normal.textColor;
+                    GUI.Label(new Rect(x + panelW * 0.46f, y, panelW * 0.16f, 24), s.Kills.ToString(), ns);
+                    GUI.Label(new Rect(x + panelW * 0.63f, y, panelW * 0.16f, 24), s.Deaths.ToString(), ns);
+                    GUI.Label(new Rect(x + panelW * 0.80f, y, panelW * 0.18f, 24),
+                        Mathf.RoundToInt(s.Dmg).ToString(), ns);
+                    y += 26f;
+                }
+                y += 8f;
+            }
+        }
+
+        private static string TeamName(Team t) => t == Team.Alpha ? "ALPHA" : t == Team.Bravo ? "BRAVO" : "—";
 
         private void DrawConnecting(float w, float h)
         {
@@ -315,11 +503,87 @@ namespace LastRing.Unity
         {
             Dim(0.6f);
             GUI.Label(new Rect(0, h * 0.30f, w, 60), "PAUSED", _title);
+            GUI.enabled = !_settingsOpen;
             if (Button(new Rect(w * 0.5f - 160, h * 0.48f, 320, 60), "RESUME", _btnBig))
                 _gm.Paused = false;
-            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 76, 320, 60), "LEAVE GAME", _btn))
+            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 76, 320, 60), "SETTINGS", _btn))
+                _settingsOpen = true;
+            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 152, 320, 60), "LEAVE GAME", _btn))
                 _gm.BackToMenu();
+            GUI.enabled = true;
         }
+
+        /* ================= settings ================= */
+
+        private void DrawSettings(float w, float h)
+        {
+            Dim(0.74f);
+            GUI.Label(new Rect(0, h * 0.10f, w, 60), "SETTINGS", _title);
+
+            float x = w * 0.5f - 270f, y = h * 0.30f;
+            const float rowW = 540f, rowH = 50f, gap = 10f;
+
+            StepRow(new Rect(x, y, rowW, rowH), "TOUCH SENSITIVITY",
+                ref Settings.SensTouch, 0.05f, 0.35f, 0.02f, "0.00");
+            y += rowH + gap;
+            StepRow(new Rect(x, y, rowW, rowH), "MOUSE SENSITIVITY",
+                ref Settings.SensMouse, 0.05f, 0.60f, 0.05f, "0.00");
+            y += rowH + gap;
+            StepRow(new Rect(x, y, rowW, rowH), "SOUND VOLUME",
+                ref Settings.Volume, 0f, 1f, 0.1f, "0%");
+            y += rowH + gap;
+            ToggleRow(new Rect(x, y, rowW, rowH), "SHADOWS", ref Settings.Shadows);
+            y += rowH + gap;
+            CycleRow(new Rect(x, y, rowW, rowH), "ANTI-ALIASING", ref Settings.Msaa);
+            y += rowH + gap + 16f;
+
+            if (Button(new Rect(w * 0.5f - 130, y, 260, 56), "BACK", _btnBig))
+            {
+                Settings.Save();
+                _settingsOpen = false;
+            }
+        }
+
+        /// <summary>Label + value + [−][+] stepper row; changes save and
+        /// apply immediately (same code path for touch and mouse).</summary>
+        private void StepRow(Rect r, string label, ref float val,
+            float min, float max, float step, string fmt)
+        {
+            DrawPanel(r, 0.5f);
+            GUI.Label(new Rect(r.x + 16, r.y, r.width - 320, r.height), label, _label);
+            var vs = new GUIStyle(_center);
+            vs.fontSize = 22;
+            vs.alignment = TextAnchor.MiddleRight;
+            GUI.Label(new Rect(r.x + r.width - 300, r.y, 120, r.height),
+                val.ToString(fmt), vs);
+            if (Button(new Rect(r.xMax - 172, r.y + 6, 54, r.height - 12), "-", _btn))
+            { val = Mathf.Max(min, val - step); Settings.Save(); }
+            if (Button(new Rect(r.xMax - 60, r.y + 6, 54, r.height - 12), "+", _btn))
+            { val = Mathf.Min(max, val + step); Settings.Save(); }
+        }
+
+        private void ToggleRow(Rect r, string label, ref bool on)
+        {
+            DrawPanel(r, 0.5f);
+            GUI.Label(new Rect(r.x + 16, r.y, r.width - 220, r.height), label, _label);
+            if (Button(new Rect(r.xMax - 172, r.y + 6, 116, r.height - 12),
+                on ? "ON" : "OFF", _btn))
+            { on = !on; Settings.Save(); }
+        }
+
+        private void CycleRow(Rect r, string label, ref int val)
+        {
+            DrawPanel(r, 0.5f);
+            GUI.Label(new Rect(r.x + 16, r.y, r.width - 260, r.height), label, _label);
+            string cur = val == 0 ? "OFF" : val + "x";
+            if (Button(new Rect(r.xMax - 172, r.y + 6, 116, r.height - 12), cur, _btn))
+            {
+                val = val == 0 ? 2 : val == 2 ? 4 : 0;
+                Settings.Save();
+            }
+        }
+
+        /* ================= results + scoreboard ================= */
 
         /* ================= combat HUD ================= */
 
@@ -342,26 +606,48 @@ namespace LastRing.Unity
                 GUI.color = oldC;
             }
 
-            // Crosshair
+            // Crosshair (or the scope overlay while aiming down sights)
             if (local.Alive && !local.DisplayDowned && _gm.State == GameState.Playing)
             {
                 float cx = w * 0.5f, cy = h * 0.5f;
-                // 4 arms + centre dot, each outlined dark so the reticle
-                // reads against sky, walls and ground alike.
-                var dark = new Color(0f, 0f, 0f, 0.65f);
-                Rect[] arms =
+
+                if (local.Aiming)
                 {
-                    new Rect(cx - 1.5f, cy - 13f, 3f, 9f),
-                    new Rect(cx - 1.5f, cy + 4f, 3f, 9f),
-                    new Rect(cx - 13f, cy - 1.5f, 9f, 3f),
-                    new Rect(cx + 4f, cy - 1.5f, 9f, 3f),
-                };
-                foreach (var a in arms)
-                    DrawRect(new Rect(a.x - 1f, a.y - 1f, a.width + 2f, a.height + 2f), dark);
-                foreach (var a in arms)
-                    DrawRect(a, Color.white);
-                DrawRect(new Rect(cx - 3f, cy - 3f, 6f, 6f), dark);
-                DrawRect(new Rect(cx - 1.5f, cy - 1.5f, 3f, 3f), Color.white);
+                    // ADS: replace the reticle with the scope lens — the
+                    // crosshair inside it only shows on a hit.
+                    if (_scope != null)
+                    {
+                        float s = Mathf.Min(w, h) * 0.62f;
+                        var old = GUI.color;
+                        GUI.color = Color.white;
+                        GUI.DrawTexture(new Rect(cx - s * 0.5f, cy - s * 0.5f, s, s), _scope);
+                        GUI.color = old;
+                    }
+                    else
+                    {
+                        DrawRect(new Rect(cx - 1.5f, cy - 10f, 3f, 20f), Color.white);
+                        DrawRect(new Rect(cx - 10f, cy - 1.5f, 20f, 3f), Color.white);
+                    }
+                }
+                else
+                {
+                    // 4 arms + centre dot, each outlined dark so the reticle
+                    // reads against sky, walls and ground alike.
+                    var dark = new Color(0f, 0f, 0f, 0.65f);
+                    Rect[] arms =
+                    {
+                        new Rect(cx - 1.5f, cy - 13f, 3f, 9f),
+                        new Rect(cx - 1.5f, cy + 4f, 3f, 9f),
+                        new Rect(cx - 13f, cy - 1.5f, 9f, 3f),
+                        new Rect(cx + 4f, cy - 1.5f, 9f, 3f),
+                    };
+                    foreach (var a in arms)
+                        DrawRect(new Rect(a.x - 1f, a.y - 1f, a.width + 2f, a.height + 2f), dark);
+                    foreach (var a in arms)
+                        DrawRect(a, Color.white);
+                    DrawRect(new Rect(cx - 3f, cy - 3f, 6f, 6f), dark);
+                    DrawRect(new Rect(cx - 1.5f, cy - 1.5f, 3f, 3f), Color.white);
+                }
 
                 if (_gm.Hitmarker > 0f)
                 {
@@ -374,6 +660,16 @@ namespace LastRing.Unity
                     DrawRect(new Rect(cx - 14, cy + 6, 3, 8), c);
                     DrawRect(new Rect(cx + 6, cy + 11, 8, 3), c);
                     DrawRect(new Rect(cx + 11, cy + 6, 3, 8), c);
+                }
+
+                // Elimination popup: who you just took out.
+                if (_gm.ElimTimer > 0f && !string.IsNullOrEmpty(_gm.ElimName))
+                {
+                    float a = Mathf.Clamp01(_gm.ElimTimer * 1.4f);
+                    var es = new GUIStyle(_center);
+                    es.fontSize = Mathf.RoundToInt(HudLayout.Scale * 30);
+                    es.normal.textColor = new Color(1f, 0.78f, 0.25f, a);
+                    GUI.Label(new Rect(0, cy + 74, w, 44), "ELIMINATED  " + _gm.ElimName, es);
                 }
             }
 
@@ -878,6 +1174,15 @@ namespace LastRing.Unity
                      : new Color(0.3f, 0.95f, 0.95f,
                          abCd > 0f ? 0.25f : 0.5f), dim);
 
+            // ADS toggle — glows while the aim is locked on.
+            bool aiming = local != null && local.Aiming;
+            DrawCircleButton(HudLayout.AimPos, HudLayout.AimR, "ADS",
+                new Color(1f, 0.85f, 0.35f, aiming ? 0.6f : 0.4f), dim);
+
+            // Scoreboard toggle (K/D) — top of the right cluster.
+            DrawCircleButton(new Vector2(w - 74f, 148f), 30f, "K/D",
+                new Color(0.6f, 0.7f, 0.9f, InputManager.ScoreToggle ? 0.6f : 0.35f), dim);
+
             // Contextual REVIVE button — only while a teammate needs pickup
             // (or while I'm channeling, so the stop action stays reachable).
             bool reviving = local != null && local.DisplayReviveTargetId >= 0;
@@ -1176,6 +1481,27 @@ namespace LastRing.Unity
             if (_btnBg == null) _btnBg = MakeFlat(new Color(0.07f, 0.09f, 0.13f, 0.92f));
             if (_btnBgHover == null) _btnBgHover = MakeFlat(new Color(0.13f, 0.17f, 0.24f, 0.96f));
             if (_btnBgActive == null) _btnBgActive = MakeFlat(new Color(0.04f, 0.05f, 0.08f, 0.96f));
+            if (_scope == null)
+            {
+                // Round scope window: transparent lens, opaque black
+                // surround, thin white cross with a centre gap.
+                const int s = 128;
+                _scope = new Texture2D(s, s, TextureFormat.RGBA32, false);
+                for (int y = 0; y < s; y++)
+                    for (int x = 0; x < s; x++)
+                    {
+                        float dx = (x - (s - 1) * 0.5f) / (s * 0.5f);
+                        float dy = (y - (s - 1) * 0.5f) / (s * 0.5f);
+                        float d = Mathf.Sqrt(dx * dx + dy * dy);
+                        float a = Mathf.Clamp01((d - 0.78f) * 6f);
+                        bool line = (Mathf.Abs(dx) < 0.015f || Mathf.Abs(dy) < 0.015f)
+                                    && d > 0.10f && d < 0.76f;
+                        _scope.SetPixel(x, y, line
+                            ? new Color(1f, 1f, 1f, 0.9f)
+                            : new Color(0f, 0f, 0f, a));
+                    }
+                _scope.Apply();
+            }
         }
 
         private static Texture2D MakeFlat(Color c)

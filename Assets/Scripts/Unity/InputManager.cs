@@ -54,6 +54,10 @@ namespace LastRing.Unity
         public const float EnterR = 54f;
         public static readonly Vector2 AbilityCenter = new Vector2(-485f, -55f);
         public const float AbilityR = 50f;
+        // ADS (aim-down-sights) toggle — clear of fire/jump/grenade so a
+        // thumb can't fat-finger it, still inside the right-thumb arc.
+        public static readonly Vector2 AimCenter = new Vector2(-620f, -140f);
+        public const float AimR = 54f;
 
         public static Vector2 FirePos => new Vector2(W + FireCenter.x, H + FireCenter.y);
         public static Vector2 JumpPos => new Vector2(W + JumpCenter.x, H + JumpCenter.y);
@@ -64,6 +68,11 @@ namespace LastRing.Unity
         public static Vector2 RevivePos => new Vector2(W + ReviveCenter.x, H + ReviveCenter.y);
         public static Vector2 EnterPos => new Vector2(W + EnterCenter.x, H + EnterCenter.y);
         public static Vector2 AbilityPos => new Vector2(W + AbilityCenter.x, H + AbilityCenter.y);
+        public static Vector2 AimPos => new Vector2(W + AimCenter.x, H + AimCenter.y);
+        // Scoreboard (K/D) button: fixed under the pause/FPP row top-right.
+        // Stored bottom-left origin like the rest of HudLayout.
+        public static Vector2 ScorePos => new Vector2(W - 74f, H - 148f);
+        public const float ScoreR = 34f;
 
         /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
         public static bool OnButton(Vector2 gui)
@@ -76,7 +85,9 @@ namespace LastRing.Unity
                 || (gui - MedkitPos).sqrMagnitude <= MedkitR * MedkitR
                 || (gui - RevivePos).sqrMagnitude <= ReviveR * ReviveR
                 || (gui - EnterPos).sqrMagnitude <= EnterR * EnterR
-                || (gui - AbilityPos).sqrMagnitude <= AbilityR * AbilityR;
+                || (gui - AbilityPos).sqrMagnitude <= AbilityR * AbilityR
+                || (gui - AimPos).sqrMagnitude <= AimR * AimR
+                || (gui - ScorePos).sqrMagnitude <= ScoreR * ScoreR;
         }
 
         // Movement stick zone: left 45% of the screen, below 35% from top.
@@ -130,7 +141,14 @@ namespace LastRing.Unity
         public static bool BuyMenuOpen;    // last frame: hint found a station
         public static bool AbilityQueued;  // C key / ability button press
         public static bool FppQueued;      // V key: TPP/FPP view toggle
+        public static bool AimHeld;        // RMB held (desktop ADS)
+        public static bool AimToggle;      // ADS button toggled (touch ADS)
+        public static bool ScoreHeld;      // TAB held (desktop scoreboard)
+        public static bool ScoreToggle;    // K/D button toggled (touch)
         public static bool Sprint;
+
+        /// <summary>True while the player wants to be aiming down sights.</summary>
+        public static bool AimActive => AimHeld || AimToggle;
 
         public static bool TouchMode;
         public static bool TouchForced;        // F1: pin the mobile HUD on desktop
@@ -173,6 +191,10 @@ namespace LastRing.Unity
             _moveTouchId = -1;
             _lookTouchId = -1;
             _synthDown = false;
+            AimHeld = false;
+            AimToggle = false;
+            ScoreHeld = false;
+            ScoreToggle = false;
         }
 
         public static void Sample()
@@ -231,11 +253,19 @@ namespace LastRing.Unity
             bool locked = Cursor.lockState == CursorLockMode.Locked;
             if (locked)
             {
-                LookDelta = new Vector2(Input.GetAxis("Mouse X") * MouseSensitivity * 10f,
-                                        -Input.GetAxis("Mouse Y") * MouseSensitivity * 10f);
+                // Steady hand while aiming down sights.
+                float sensMul = AimActive ? 0.55f : 1f;
+                LookDelta = new Vector2(Input.GetAxis("Mouse X") * MouseSensitivity * 10f * sensMul,
+                                        -Input.GetAxis("Mouse Y") * MouseSensitivity * 10f * sensMul);
                 FireHeld = Input.GetMouseButton(0);
+                AimHeld = Input.GetMouseButton(1);
             }
-            else FireHeld = false;
+            else
+            {
+                FireHeld = false;
+                AimHeld = false;
+            }
+            ScoreHeld = Input.GetKey(KeyCode.Tab);
 
             if (Input.GetKeyDown(KeyCode.Space)) JumpQueued = true;
             if (Input.GetKeyDown(KeyCode.R)) ReloadQueued = true;
@@ -328,6 +358,10 @@ namespace LastRing.Unity
                             EnterQueued = true;
                         else if ((gui - HudLayout.AbilityPos).sqrMagnitude <= HudLayout.AbilityR * HudLayout.AbilityR)
                             AbilityQueued = true;
+                        else if ((gui - HudLayout.AimPos).sqrMagnitude <= HudLayout.AimR * HudLayout.AimR)
+                            AimToggle = !AimToggle;
+                        else if ((gui - HudLayout.ScorePos).sqrMagnitude <= HudLayout.ScoreR * HudLayout.ScoreR)
+                            ScoreToggle = !ScoreToggle;
                         continue;
                     }
 
@@ -369,7 +403,8 @@ namespace LastRing.Unity
                                                        _lookLastPx.y - t.position.y)
                                            / HudLayout.Scale;
                         _lookLastPx = t.position;
-                        LookDelta += deltaGui * TouchSensitivity * 10f;
+                        LookDelta += deltaGui * TouchSensitivity * 10f
+                                   * (AimActive ? 0.55f : 1f);
                     }
 
                     // A touch that began on the FIRE button and stays there keeps firing.

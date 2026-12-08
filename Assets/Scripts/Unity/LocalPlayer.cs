@@ -67,6 +67,10 @@ namespace LastRing.Unity
         /// so locomotion is suspended and only free-look/cooldowns run.</summary>
         public bool Driving;
 
+        /// <summary>Aiming down sights this frame (set by GameManager from
+        /// InputManager; drives camera zoom and the ADS spread).</summary>
+        public bool Aiming;
+
         private Vector3 _vel;
         public float SprintMult = 1f;
 

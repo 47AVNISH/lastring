@@ -44,6 +44,12 @@ namespace LastRing.Unity
             var rng = new Prng(MapSeed);
             float half = Rules.MapHalfSize;
 
+            // Roof and canopy anchors recorded during placement (no rng
+            // spent) so Phase-H polish can be generated AFTER the rocks
+            // without shifting the seeded stream for anything above.
+            var buildings = new List<(float x, float z, float w, float d, float h, float yaw)>();
+            var trees = new List<Vector3>();
+
             // Ground — flat plane wearing a procedurally mottled grass texture.
             var ground = Make(PrimitiveType.Cube, "ground", new Vector3(0f, -0.5f, 0f),
                 new Vector3(half * 2f + 8f, 1f, half * 2f + 8f), Color.white, Quaternion.identity);
@@ -149,6 +155,7 @@ namespace LastRing.Unity
                 Make(PrimitiveType.Cube, "building_" + i, new Vector3(x, h * 0.5f, z),
                     new Vector3(w, h, d), col, brot);
                 AddObstacle(x, z, w + 1f, d + 1f, h);
+                buildings.Add((x, z, w, d, h, byaw));
 
                 // Rooftop lip so silhouettes read well.
                 Make(PrimitiveType.Cube, "building_lip_" + i, new Vector3(x, h + 0.25f, z),
@@ -209,6 +216,7 @@ namespace LastRing.Unity
                     new Vector3(4.4f, 3.6f, 4.4f),
                     ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
                     Quaternion.identity, 0.3f);
+                trees.Add(new Vector3(x, 0f, z));
             }
 
             // A few low walls for mid-range cover
@@ -238,6 +246,131 @@ namespace LastRing.Unity
                     new Vector3(s, s * 0.7f, s * rng.Range(0.8f, 1.2f)), rockCol,
                     Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.12f);
                 AddObstacle(x, z, s + 0.4f, s + 0.4f, s * 0.67f);
+            }
+
+            /* ============ Phase H — world polish ============
+             Everything below runs AFTER the rocks, so the seeded rng stream
+             feeding buildings/crates/trees/rocks stays byte-identical to
+             earlier builds. All of it is visual-only (no Solids) unless noted. */
+
+            // Wilderness ring: a broad plain beyond the arena walls so the
+            // horizon reads as land, not as the edge of a floating box.
+            MakeDecal(PrimitiveType.Cube, "outfield",
+                new Vector3(0f, -0.62f, 0f),
+                new Vector3(half * 2f + 900f, 1f, half * 2f + 900f),
+                ColorFrom(0x46603B), Quaternion.identity, 0.05f);
+
+            // Horizon mountains — big squashed humps well past the plain.
+            for (int i = 0; i < 26; i++)
+            {
+                float ang = rng.Range(0f, 360f);
+                float dist = half + rng.Range(150f, 330f);
+                float w = rng.Range(70f, 170f);
+                float hgt = rng.Range(26f, 68f);
+                var dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
+                MakeDecal(PrimitiveType.Sphere, "mountain_" + i,
+                    new Vector3(dir.x * dist, hgt * 0.22f, dir.z * dist),
+                    new Vector3(w, hgt, w * rng.Range(0.7f, 1.4f)),
+                    ColorFrom(0x59636E + rng.Range(0, 3) * 0x070809),
+                    Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.1f);
+            }
+
+            // Puffy cloud slabs high above the arena (billboard-ish discs).
+            for (int i = 0; i < 16; i++)
+            {
+                float x = rng.Range(-half - 130f, half + 130f);
+                float z = rng.Range(-half - 130f, half + 130f);
+                float s = rng.Range(26f, 70f);
+                MakeDecal(PrimitiveType.Sphere, "cloud_" + i,
+                    new Vector3(x, rng.Range(70f, 120f), z),
+                    new Vector3(s, s * 0.28f, s * rng.Range(0.7f, 1.3f)),
+                    new Color(1f, 1f, 1f, 1f), Quaternion.identity, 0.95f);
+            }
+
+            // Street lamps down both roads: pole + arm + head. Real colliders
+            // (thin,0.4 m) so bullets and bodies notice them, but they are
+            // skipped wherever a building footprint already sits.
+            var lampCol = ColorFrom(0x3A3F46);
+            var headCol = new Color(1f, 0.93f, 0.72f);
+            for (float t = -half + 8f; t <= half - 8f; t += 18f)
+            {
+                foreach (bool onX in new[] { true, false })
+                {
+                    // Lamps stand just off the asphalt, alternating side.
+                    float side = ((int)(t / 18f) & 1) == 0 ? 1f : -1f;
+                    float lx = onX ? t : side * 5.6f;
+                    float lz = onX ? side * 5.6f : t;
+                    if (Mathf.Abs(lx) < 10f && Mathf.Abs(lz) < 10f) continue; // platform
+
+                    bool inside = false;
+                    foreach (var o in Obstacles)
+                        if (lx > o.xMin - 1f && lx < o.xMax + 1f &&
+                            lz > o.yMin - 1f && lz < o.yMax + 1f) { inside = true; break; }
+                    if (inside) continue;
+
+                    Make(PrimitiveType.Cylinder, "lamp_pole",
+                        new Vector3(lx, 2.75f, lz),
+                        new Vector3(0.22f, 5.5f, 0.22f), lampCol, Quaternion.identity, 0.5f, 0.6f);
+                    AddObstacle(lx, lz, 0.4f, 0.4f, 5.5f);
+                    // Arm reaches over the road; head glows warm beneath it.
+                    Vector3 armDir = onX ? new Vector3(0f, 0f, -side) : new Vector3(-side, 0f, 0f);
+                    Make(PrimitiveType.Cube, "lamp_arm",
+                        new Vector3(lx, 5.4f, lz) + armDir * 0.9f,
+                        new Vector3(onX ? 0.16f : 1.9f, 0.16f, onX ? 1.9f : 0.16f),
+                        lampCol, Quaternion.identity, 0.5f, 0.6f);
+                    MakeDecal(PrimitiveType.Cube, "lamp_head",
+                        new Vector3(lx, 5.28f, lz) + armDir * 1.75f,
+                        new Vector3(0.7f, 0.22f, 0.7f), headCol, Quaternion.identity, 0.9f);
+                }
+            }
+
+            // Rooftop clutter: AC boxes, water tanks and vent stacks so the
+            // skyline isn't a row of bare lids. Visual only (roofs are not
+            // reachable without a vehicle boost, and Solids stay grenade-true).
+            foreach (var b in buildings)
+            {
+                int kinds = 1 + rng.Range(0, 3);
+                var brot = Quaternion.Euler(0f, b.yaw, 0f);
+                for (int k = 0; k < kinds; k++)
+                {
+                    float ox = rng.Range(-b.w * 0.32f, b.w * 0.32f);
+                    float oz = rng.Range(-b.d * 0.32f, b.d * 0.32f);
+                    var off = brot * new Vector3(ox, 0f, oz);
+                    int kind = rng.Range(0, 3);
+                    if (kind == 0)
+                    {
+                        MakeDecal(PrimitiveType.Cube, "ac_unit",
+                            new Vector3(b.x + off.x, b.h + 0.55f, b.z + off.z),
+                            new Vector3(1.5f, 1.1f, 1.2f), ColorFrom(0x9AA0A6),
+                            brot, 0.4f, 0.5f);
+                    }
+                    else if (kind == 1)
+                    {
+                        MakeDecal(PrimitiveType.Cylinder, "water_tank",
+                            new Vector3(b.x + off.x, b.h + 1.05f, b.z + off.z),
+                            new Vector3(1.7f, 2.1f, 1.7f), ColorFrom(0x6F7B57),
+                            Quaternion.identity, 0.35f);
+                    }
+                    else
+                    {
+                        MakeDecal(PrimitiveType.Cube, "vent",
+                            new Vector3(b.x + off.x, b.h + 0.75f, b.z + off.z),
+                            new Vector3(0.8f, 1.5f, 0.8f), ColorFrom(0x7C828A),
+                            brot, 0.5f, 0.4f);
+                    }
+                }
+            }
+
+            // Two-tier canopies: a smaller crown stacked over every tree so
+            // the foliage reads as a tree instead of a lollipop.
+            foreach (var t in trees)
+            {
+                float s = rng.Range(2.6f, 3.6f);
+                Make(PrimitiveType.Sphere, "canopy_top",
+                    t + new Vector3(rng.Range(-0.4f, 0.4f), 6.4f, rng.Range(-0.4f, 0.4f)),
+                    new Vector3(s, s * 0.8f, s),
+                    ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
+                    Quaternion.identity, 0.3f);
             }
         }
 

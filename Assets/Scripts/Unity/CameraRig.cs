@@ -19,13 +19,22 @@ namespace LastRing.Unity
         public bool Fpp;
         public float FovFpp = 78f;
 
+        /// <summary>Aiming down sights: pulls in tight over the shoulder,
+        /// narrows the FOV and recentres the aim (CODM-style).</summary>
+        public bool Aim;
+        public float FovAim = 48f;
+
         private Camera _cam;
+        private float _dist;      // smoothed shoulder distance
+        private float _shoulder;  // smoothed shoulder offset
 
         private void Awake()
         {
             _cam = GetComponent<Camera>();
             if (_cam == null) _cam = gameObject.AddComponent<Camera>();
             _cam.fieldOfView = Fov;
+            _dist = Distance;
+            _shoulder = Shoulder;
         }
 
         public void FollowLate()
@@ -33,6 +42,11 @@ namespace LastRing.Unity
             if (Target == null) return;
 
             Quaternion rot = Quaternion.Euler(Target.Pitch, Target.Yaw, 0f);
+
+            // One FOV blend for every mode: hip → ADS → FPP.
+            float targetFov = Aim ? FovAim : (Fpp ? FovFpp : Fov);
+            _cam.fieldOfView = Mathf.Lerp(_cam.fieldOfView, targetFov,
+                1f - Mathf.Exp(-14f * Time.deltaTime));
 
             if (Fpp)
             {
@@ -43,21 +57,21 @@ namespace LastRing.Unity
                 transform.position = Target.transform.position + Vector3.up * 1.62f
                                     + (rot * Vector3.forward) * 0.1f;
                 transform.rotation = rot;
-                if (!Mathf.Approximately(_cam.fieldOfView, FovFpp))
-                    _cam.fieldOfView = FovFpp;
                 return;
             }
 
-            if (!Mathf.Approximately(_cam.fieldOfView, Fov))
-                _cam.fieldOfView = Fov;
+            // Shoulder camera; ADS eases in close and nearly centres.
+            float blend = 1f - Mathf.Exp(-14f * Time.deltaTime);
+            _dist = Mathf.Lerp(_dist, Aim ? 1.7f : Distance, blend);
+            _shoulder = Mathf.Lerp(_shoulder, Aim ? 0.15f : Shoulder, blend);
 
             Vector3 pivot = Target.transform.position + Vector3.up * Height
-                          + (rot * Vector3.right) * Shoulder;
+                          + (rot * Vector3.right) * _shoulder;
             Vector3 back = -(rot * Vector3.forward);
-            float dist = Distance;
+            float dist = _dist;
 
             // Pull in when something is between the camera and the player.
-            if (Physics.SphereCast(pivot, 0.28f, back, out RaycastHit hit, Distance,
+            if (Physics.SphereCast(pivot, 0.28f, back, out RaycastHit hit, _dist,
                     ~((1 << 8) | (1 << 9)), QueryTriggerInteraction.Ignore))
             {
                 dist = Mathf.Max(0.6f, hit.distance - 0.15f);

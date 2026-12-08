@@ -105,6 +105,61 @@ namespace LastRing.Unity
         public bool Fpp;
         private Transform _fpView;   // first-person arms + gun, parented to the camera
 
+        /// <summary>Per-player scoreboard stats. Fed by sim events on the
+        /// host and by the matching network events on clients, so the
+        /// scoreboard and results screen show the same numbers everywhere.</summary>
+        public struct PStat { public int Kills, Deaths; public float Dmg; }
+        public readonly Dictionary<int, PStat> Stats = new Dictionary<int, PStat>();
+
+        /// <summary>Center-screen "ELIMINATED &lt;name&gt;" popup timer.</summary>
+        public string ElimName = "";
+        public float ElimTimer;
+
+        public PStat StatOf(int id)
+        {
+            Stats.TryGetValue(id, out var s);
+            return s;
+        }
+
+        public void AddDamage(int attackerId, float amount)
+        {
+            if (attackerId < 0) return;
+            var s = StatOf(attackerId);
+            s.Dmg += amount;
+            Stats[attackerId] = s;
+        }
+
+        public void AddKill(int victimId, int killerId)
+        {
+            var v = StatOf(victimId);
+            v.Deaths++;
+            Stats[victimId] = v;
+            if (killerId >= 0)
+            {
+                var k = StatOf(killerId);
+                k.Kills++;
+                Stats[killerId] = k;
+            }
+        }
+
+        public void SetElim(string name)
+        {
+            ElimName = name;
+            ElimTimer = 2.6f;
+        }
+
+        /// <summary>Host-only, called by the results screen: reset the match
+        /// to the lobby and queue an instant restart for the next tick.</summary>
+        public bool PlayAgainQueued;
+
+        public void PlayAgain()
+        {
+            if (Mode != AppMode.Host || Sim == null) return;
+            Sim.ReturnToLobby();
+            PlayAgainQueued = true;
+            Sfx.Play("click");
+        }
+
         /* ================================================================
          *  Lifecycle
          * ================================================================ */
@@ -134,6 +189,7 @@ namespace LastRing.Unity
             _vehicleRoot = new GameObject("Vehicles").transform;
 
             SetupCameraAndLight();
+            Settings.Load();          // user options override the rig defaults
             ZoneRenderer.Create(transform);
             Discovery.StartListening();
 
@@ -186,10 +242,10 @@ namespace LastRing.Unity
 
             // Mobile graphics budget: soft shadows at a sane distance, 2x MSAA
             // on phones / 4x on desktop, uncapped (targetFrameRate owns it).
-            QualitySettings.shadows = ShadowQuality.All;
+            // Shadow on/off and the MSAA level are user settings — the
+            // Settings.Load() call right after this method applies them.
             QualitySettings.shadowDistance = Application.isMobilePlatform ? 70f : 110f;
             QualitySettings.shadowResolution = ShadowResolution.Medium;
-            QualitySettings.antiAliasing = Application.isMobilePlatform ? 2 : 4;
             QualitySettings.vSyncCount = 0;
 
             if (FindFirstObjectByType<Light>() == null)
@@ -237,6 +293,8 @@ namespace LastRing.Unity
                 InputManager.FppQueued = false;
                 ToggleFpp();
             }
+
+            if (ElimTimer > 0f) ElimTimer -= dt;
 
             // Sink-report instrumentation: F4 drops the character inside the
             // central platform (the old guaranteed trigger) and a 10 Hz Y
@@ -601,6 +659,15 @@ namespace LastRing.Unity
 
             DetectStateChanges();
 
+            // Results screen "PLAY AGAIN": the host drops the sim back to the
+            // lobby state and instantly starts the next countdown (both teams
+            // are still connected, so CanStart holds).
+            if (PlayAgainQueued && State == GameState.Lobby)
+            {
+                PlayAgainQueued = false;
+                Sim.StartCountdown();
+            }
+
             // Countdown beeps.
             if (State == GameState.Countdown)
             {
@@ -909,8 +976,9 @@ namespace LastRing.Unity
                 {
                     int victim = r.I32();
                     int attacker = r.I32();
-                    r.F32(); // amount — read to advance the stream
+                    float amount = r.F32();
                     float hpLeft = r.F32();
+                    AddDamage(attacker, amount);
                     if (victim == MyId && Local != null)
                     {
                         Local.Hp = hpLeft;
@@ -935,6 +1003,8 @@ namespace LastRing.Unity
                 {
                     int victim = r.I32();
                     int killer = r.I32();
+                    AddKill(victim, killer);
+                    if (killer == MyId && victim != MyId) SetElim(NameOf(victim));
                     string kn = killer >= 0 ? NameOf(killer) : "THE ZONE";
                     AddKillFeed(kn + "  >  " + NameOf(victim));
                     Sfx.Play("kill", 0.8f);
@@ -964,6 +1034,8 @@ namespace LastRing.Unity
                     ClearGrenadeVisuals();
                     ClearVehicleVisuals();
                     KillFeed.Clear();
+                    Stats.Clear();
+                    ElimTimer = 0f;
                     Banner("FIGHT!", 2f);
                     Sfx.Play("start");
                     break;
@@ -1315,10 +1387,17 @@ namespace LastRing.Unity
             {
                 State = Sim.State;
                 StateTimer = Sim.StateTimer;
+                if (State == GameState.Finished)
+                {
+                    // Hold the results screen open before the auto-lobby.
+                    Sim.StateTimer = 14f;
+                    StateTimer = 14f;
+                }
                 Server.Broadcast(Proto.EvStateChanged(State, StateTimer));
 
                 if (State == GameState.Playing)
                 {
+                    Stats.Clear();
                     Sim.GeneratePickups();
                     RebuildPickupVisuals();
                     ClearVehicleVisuals();
@@ -1356,6 +1435,7 @@ namespace LastRing.Unity
 
             Sim.OnDamage += (victim, attacker, amount) =>
             {
+                if (attacker != null) AddDamage(attacker.Id, amount);
                 Server.Broadcast(Proto.EvDamaged(victim.Id, attacker?.Id ?? -1, amount, victim.Hp));
                 if (victim.Id == MyId)
                 {
@@ -1373,6 +1453,9 @@ namespace LastRing.Unity
 
             Sim.OnKill += (victim, killer) =>
             {
+                AddKill(victim.Id, killer?.Id ?? -1);
+                if (killer != null && killer.Id == MyId && victim.Id != MyId)
+                    SetElim(victim.Name);
                 string kn = killer != null ? killer.Name : "THE ZONE";
                 AddKillFeed(kn + "  >  " + victim.Name);
                 Server.Broadcast(Proto.EvKilled(victim.Id, killer?.Id ?? -1));
@@ -1677,6 +1760,14 @@ namespace LastRing.Unity
                 // FPP applies on foot only — at the wheel the hull owns the
                 // view. Also keeps body/viewmodel state in sync every frame.
                 _rig.Fpp = Fpp && !riding && Local != null && Mode != AppMode.Menu;
+
+                // ADS: only on foot, alive and not paused. Feeds the camera
+                // zoom here and the tighter spread inside TryFire.
+                bool canAim = !riding && Local != null && Local.Alive
+                              && !Local.DisplayDowned && !Paused
+                              && State == GameState.Playing;
+                Local.Aiming = canAim && InputManager.AimActive;
+                _rig.Aim = Local.Aiming;
                 SyncViewState();
             }
 
@@ -2166,7 +2257,8 @@ namespace LastRing.Unity
 
             Vector3 origin = cam.transform.position;
             Vector3 baseDir = cam.transform.forward;
-            float spread = gun.Spread * 0.45f; // tune: full cone is too wild on touch
+            // ADS trades the wide hip cone for the tight aimed cone.
+            float spread = (Local.Aiming ? gun.AdsSpread : gun.Spread) * 0.45f;
 
             int bestId = -1;
             float bestDist = gun.Range;

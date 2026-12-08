@@ -12,6 +12,10 @@ namespace LastRing.Unity
         private static readonly Dictionary<string, AudioClip> Clips = new Dictionary<string, AudioClip>();
         private static System.Random _rng = new System.Random(12345);
 
+        /// <summary>Master SFX volume (user setting, 0..1) — multiplied into
+        /// every one-shot so the settings screen controls all sound.</summary>
+        public static float Volume = 1f;
+
         public static void Init(GameObject host)
         {
             _src = host.AddComponent<AudioSource>();
@@ -120,7 +124,7 @@ namespace LastRing.Unity
         {
             if (_src == null || !Clips.TryGetValue(name, out var clip)) return;
             _src.pitch = pitch;
-            _src.PlayOneShot(clip, Mathf.Clamp01(volume));
+            _src.PlayOneShot(clip, Mathf.Clamp01(volume * Volume));
             _src.pitch = 1f;
         }
 
@@ -131,7 +135,7 @@ namespace LastRing.Unity
             var cam = Camera.main;
             if (cam == null) { Play(name, maxVol); return; }
             float dist = Vector3.Distance(cam.transform.position, worldPos);
-            float vol = Mathf.Clamp01(1f - dist / 55f) * maxVol;
+            float vol = Mathf.Clamp01(1f - dist / 55f) * maxVol * Volume;
             if (vol <= 0.02f) return;
             float pan = 0f;
             Vector3 right = cam.transform.right;
