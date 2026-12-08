@@ -115,6 +115,13 @@ namespace LastRing.Unity
             Sfx.Init(gameObject);
             Tracers.Init(transform);
             WorldBuilder.Build();
+            // Register every runtime-created collider with the physics world
+            // immediately: rendering reads transforms directly, but raycasts
+            // and CharacterController sweeps only see shapes the physics
+            // system has synced. Without this, a build whose auto-sync
+            // setting didn't take renders the map perfectly while every
+            // ground query finds nothing — the device sink loop.
+            Physics.SyncTransforms();
 
             _playersRoot = new GameObject("Players").transform;
             _pickupRoot = new GameObject("Pickups").transform;
@@ -249,6 +256,28 @@ namespace LastRing.Unity
         private float _diagAcc;
         private bool _diagDead;
 
+        /// <summary>Diag format revision — stamped into every log line and
+        /// the overlay, so a log file always identifies the build that wrote
+        /// it (old builds have no `rev=` field at all).</summary>
+        private const string DiagRev = "r1";
+
+        /// <summary>Control ray from 5 m above the feet straight down: any hit
+        /// proves the physics world has a collider at this spot at all,
+        /// independent of GroundProbe's short-range logic. `far=0` while the
+        /// map renders = colliders never registered with physics.</summary>
+        private static bool FarRay(Vector3 p, out float hy)
+        {
+            const int mask = ~((1 << 8) | (1 << 9));
+            if (Physics.Raycast(new Vector3(p.x, p.y + 5f, p.z), Vector3.down,
+                    out var h, 10f, mask, QueryTriggerInteraction.Ignore))
+            {
+                hy = h.point.y;
+                return true;
+            }
+            hy = 999f;
+            return false;
+        }
+
         private void DiagTick(float dt)
         {
             if (_diagDead || Local == null) return;
@@ -267,9 +296,14 @@ namespace LastRing.Unity
                     _diagW = File.CreateText(Path.Combine(dir, "lastring_diag.log"));
                 }
                 var t = Local.transform.position;
+                bool far = FarRay(t, out float fh);
                 _diagW.WriteLine(
-                    $"{Time.realtimeSinceStartup:F1} y={t.y:F2} vy={Local.VelY:F1} " +
-                    $"g={(Local.Grounded ? 1 : 0)} x={t.x:F1} z={t.z:F1} {Mode} {State}");
+                    $"{Time.realtimeSinceStartup:F1} rev={DiagRev} y={t.y:F2} vy={Local.VelY:F1} " +
+                    $"g={(Local.Grounded ? 1 : 0)} sg={(Local.SweepGrounded ? 1 : 0)} " +
+                    $"pr={Local.ProbeState} hy={Local.ProbeHitY:F2} " +
+                    $"far={(far ? 1 : 0)} fh={fh:F2} " +
+                    $"en={(Local.Ctrl != null && Local.Ctrl.enabled ? 1 : 0)} " +
+                    $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
             }
             // Android's dataPath is read-only: any failure (not just IOException)
@@ -292,12 +326,22 @@ namespace LastRing.Unity
             GUI.matrix = Matrix4x4.identity;
             GUI.color = new Color(1f, 1f, 0.6f, 0.95f);
             GUI.skin.label.fontSize = 18;
-            string line = Local == null
-                ? $"LastRing v{Application.version} diag | {Mode} {State}"
-                : $"LastRing v{Application.version} diag | Y={Local.transform.position.y:F2}" +
-                  $" vy={Local.VelY:F1} grounded={(Local.Grounded ? 1 : 0)}" +
-                  $" driving={(Local.Driving ? 1 : 0)} alive={(Local.Alive ? 1 : 0)}" +
-                  $" mode={Mode} state={State}";
+            string line;
+            if (Local == null)
+            {
+                line = $"LastRing v{Application.version} diag | {Mode} {State}";
+            }
+            else
+            {
+                var lp = Local.transform.position;
+                bool far = FarRay(lp, out float fh);
+                line = $"LastRing v{Application.version} diag | rev={DiagRev} Y={lp.y:F2}" +
+                       $" vy={Local.VelY:F1} grounded={(Local.Grounded ? 1 : 0)}" +
+                       $" sg={(Local.SweepGrounded ? 1 : 0)} pr={Local.ProbeState}" +
+                       $" hy={Local.ProbeHitY:F2} far={(far ? 1 : 0)} fh={fh:F2}" +
+                       $" driving={(Local.Driving ? 1 : 0)} alive={(Local.Alive ? 1 : 0)}" +
+                       $" mode={Mode} state={State}";
+            }
             GUI.Label(new Rect(200, 8, 1500, 26), line);
             GUI.skin.label.fontSize = prevSize;
             GUI.color = prevColor;

@@ -106,6 +106,18 @@ namespace LastRing.Unity
         /// missed it (see GroundProbe).</summary>
         private bool _groundProbe;
 
+        /// <summary>Diag: last GroundProbe outcome — 0 skipped (ascending),
+        /// 1 ray hit, 2 ray missed; ProbeHitY is the hit height (999 = no
+        /// hit). The overlay and diag log read these so a device recording
+        /// shows exactly what the probe saw.</summary>
+        public int ProbeState;
+        public float ProbeHitY = 999f;
+
+        /// <summary>Diag: the CharacterController's raw sweep flag before the
+        /// GroundProbe OR — the log records `g` (combined) and `sg` (sweep)
+        /// separately so a device run can tell which half is failing.</summary>
+        public bool SweepGrounded => Ctrl != null && Ctrl.isGrounded;
+
         public void TickMovement(float dt)
         {
             if (!Alive) return;
@@ -231,7 +243,7 @@ namespace LastRing.Unity
         {
             // Ascending (jump apex frames): never claim ground mid-flight,
             // or a held jump button would chain jumps.
-            if (_vel.y > 0f) { _groundProbe = false; return; }
+            if (_vel.y > 0f) { _groundProbe = false; ProbeState = 0; return; }
 
             const int mask = ~((1 << 8) | (1 << 9));
             const float above = 0.25f;
@@ -240,9 +252,13 @@ namespace LastRing.Unity
                     out var hit, above + reach, mask, QueryTriggerInteraction.Ignore))
             {
                 _groundProbe = false;
+                ProbeState = 2;
+                ProbeHitY = 999f;
                 return;
             }
             _groundProbe = true;
+            ProbeState = 1;
+            ProbeHitY = hit.point.y;
             float rest = hit.point.y + Ctrl.skinWidth;
             if (p.y < rest) p.y = rest; // flush or sunk: lift onto the surface
         }
