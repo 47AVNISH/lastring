@@ -113,8 +113,14 @@ namespace LastRing.Unity
                 float ang = i * 90f;
                 Vector3 dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
                 Vector3 pos = dir * 12.5f;
-                // Local +z points outward; +18° pitch drops the outer end to the ground.
-                Make(PrimitiveType.Cube, "ramp_" + i, new Vector3(pos.x, 1.5f, pos.z),
+                // Local +z points outward; +18° pitch drops the outer end to
+                // the ground. Centre y = 1.325 puts the inner top corner flush
+                // with the platform crown (1.325 + 1.676 = 3.001) and the
+                // ground-side lip at ~0.22 m — under the 0.35 m step offset,
+                // so the capsule steps onto the incline instead of jamming
+                // against the old 0.40 m end cap (which also let a pushing
+                // player visually clip into the ramp face).
+                Make(PrimitiveType.Cube, "ramp_" + i, new Vector3(pos.x, 1.325f, pos.z),
                     new Vector3(6f, 0.6f, 9f), ColorFrom(0x8A7A63),
                     Quaternion.Euler(0f, ang, 0f) * Quaternion.Euler(18f, 0f, 0f));
             }

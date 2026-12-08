@@ -175,14 +175,25 @@ namespace LastRing.Unity
 
             Sfx.Init(gameObject);
             Tracers.Init(transform);
-            WorldBuilder.Build();
-            // Register every runtime-created collider with the physics world
-            // immediately: rendering reads transforms directly, but raycasts
-            // and CharacterController sweeps only see shapes the physics
-            // system has synced. Without this, a build whose auto-sync
-            // setting didn't take renders the map perfectly while every
-            // ground query finds nothing — the device sink loop.
+
+            // Unity 6 deprecated Physics.autoSyncTransforms — there is no
+            // auto-sync anymore, so runtime-created colliders only reach the
+            // physics world through an explicit sync. Without it the map
+            // renders perfectly while every ground query finds nothing —
+            // the device sink loop. PhysProbe below then PROVES the sync
+            // worked (and force-registers if it didn't).
+            try
+            {
+                WorldBuilder.Build();
+            }
+            catch (System.Exception e)
+            {
+                // A half-built map still renders; record exactly what broke
+                // so the device diag log can explain a partial arena.
+                BuildErr = e.GetType().Name + ": " + e.Message;
+            }
             Physics.SyncTransforms();
+            PhysProbe();
 
             _playersRoot = new GameObject("Players").transform;
             _pickupRoot = new GameObject("Pickups").transform;
@@ -283,6 +294,14 @@ namespace LastRing.Unity
                 Paused = !Paused;
             InputManager.InputSuppressed = Paused;
 
+            // Deferred physics re-check (see _physRecheck): one repair attempt
+            // on the first live frame if the Awake probe couldn't see the map.
+            if (!_physRecheck)
+            {
+                _physRecheck = true;
+                if (PhysState != 0) PhysProbe();
+            }
+
             float dt = Mathf.Min(Time.deltaTime, 0.1f);
             InputManager.Sample();
 
@@ -357,11 +376,66 @@ namespace LastRing.Unity
         private StreamWriter _diagW;
         private float _diagAcc;
         private bool _diagDead;
+        private bool _diagHeader;
 
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r1";
+        private const string DiagRev = "r2";
+
+        /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
+        /// A thrown build leaves a partial arena AND skips the collider
+        /// registration below it — the log must be able to say so.</summary>
+        public static string BuildErr = "";
+
+        /// <summary>Diag: startup physics verification — 0 = platform crown
+        /// visible to raycasts, 1 = invisible until every collider was
+        /// force-registered (disable/enable re-inserts the shape with its
+        /// current pose), 2 = still invisible (physics world empty).</summary>
+        public static int PhysState = -1;
+
+        /// <summary>Diag: collider count in the loaded scene at startup.</summary>
+        public static int ColliderCount = -1;
+
+        /// <summary>One-shot deferred physics re-check on the first frame —
+        /// covers a device whose physics world finishes initializing after
+        /// Awake (the Awake probe then reports 2 and this repairs it before
+        /// any gameplay query depends on it).</summary>
+        private bool _physRecheck;
+
+        private static bool ProbeWorld() =>
+            Physics.Raycast(new Vector3(0f, 100f, 0f), Vector3.down, out _, 300f,
+                ~((1 << 8) | (1 << 9)), QueryTriggerInteraction.Ignore);
+
+        /// <summary>Prove the physics world can see the map before a single
+        /// frame runs. The platform crown always sits at the origin, so one
+        /// ray answers the device question (map renders / queries find
+        /// nothing). If it misses, toggle every collider off and on — that
+        /// re-inserts each shape into PhysX with its CURRENT transform, which
+        /// repairs the stale-pose case SyncTransforms alone couldn't — then
+        /// retry. The verdict rides into the diag log and overlay.</summary>
+        private static void PhysProbe()
+        {
+            try
+            {
+                var cols = UnityEngine.Object.FindObjectsByType<Collider>(
+                    FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+                ColliderCount = cols.Length;
+                if (ProbeWorld()) { PhysState = 0; return; }
+                foreach (var c in cols)
+                {
+                    c.enabled = false;
+                    c.enabled = true;
+                }
+                Physics.SyncTransforms();
+                PhysState = ProbeWorld() ? 1 : 2;
+            }
+            catch (System.Exception e)
+            {
+                BuildErr = "probe " + e.GetType().Name + ": " + e.Message;
+                PhysState = 2;
+            }
+        }
 
         /// <summary>Control ray from 5 m above the feet straight down: any hit
         /// proves the physics world has a collider at this spot at all,
@@ -397,13 +471,31 @@ namespace LastRing.Unity
                         : Path.Combine(Application.dataPath, "..");
                     _diagW = File.CreateText(Path.Combine(dir, "lastring_diag.log"));
                 }
+                if (!_diagHeader)
+                {
+                    // One-shot build fingerprint: collider count, whether the
+                    // auto-sync setting is actually ON at runtime, the startup
+                    // probe verdict (0 ok / 1 healed / 2 empty) and any Build
+                    // exception — the four facts that decide the device case.
+                    _diagHeader = true;
+                    _diagW.WriteLine(
+                        $"# rev={DiagRev} v{Application.version} cols={ColliderCount} " +
+                        $"phys={PhysState} " +
+                        $"err={(string.IsNullOrEmpty(BuildErr) ? "none" : BuildErr)}");
+                }
                 var t = Local.transform.position;
                 bool far = FarRay(t, out float fh);
+                // Same control ray with the layer mask and trigger filter
+                // lifted: raw=1 while far=0 means the mask/filter is eating
+                // the hit; raw=0 with cols>0 means stale poses; raw=0 with
+                // cols=0 means the colliders were never created.
+                bool raw = Physics.Raycast(new Vector3(t.x, t.y + 5f, t.z), Vector3.down,
+                    out _, 10f, ~(1 << 9), QueryTriggerInteraction.Collide);
                 _diagW.WriteLine(
                     $"{Time.realtimeSinceStartup:F1} rev={DiagRev} y={t.y:F2} vy={Local.VelY:F1} " +
                     $"g={(Local.Grounded ? 1 : 0)} sg={(Local.SweepGrounded ? 1 : 0)} " +
                     $"pr={Local.ProbeState} hy={Local.ProbeHitY:F2} " +
-                    $"far={(far ? 1 : 0)} fh={fh:F2} " +
+                    $"far={(far ? 1 : 0)} fh={fh:F2} raw={(raw ? 1 : 0)} " +
                     $"en={(Local.Ctrl != null && Local.Ctrl.enabled ? 1 : 0)} " +
                     $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
@@ -443,6 +535,20 @@ namespace LastRing.Unity
                        $" hy={Local.ProbeHitY:F2} far={(far ? 1 : 0)} fh={fh:F2}" +
                        $" driving={(Local.Driving ? 1 : 0)} alive={(Local.Alive ? 1 : 0)}" +
                        $" mode={Mode} state={State}";
+                GUI.Label(new Rect(200, 8, 1500, 26), line);
+
+                // Second line: the physics verdict, live on the phone screen
+                // so a playtest video carries it without pulling the log file.
+                bool raw = Physics.Raycast(new Vector3(lp.x, lp.y + 5f, lp.z),
+                    Vector3.down, out _, 10f, ~(1 << 9), QueryTriggerInteraction.Collide);
+                GUI.Label(new Rect(200, 36, 1700, 24),
+                    $"cols={ColliderCount} phys={PhysState} raw={(raw ? 1 : 0)}" +
+                    $" wb={(string.IsNullOrEmpty(BuildErr) ? 1 : 0)}" +
+                    (string.IsNullOrEmpty(BuildErr) ? "" : " err=" + BuildErr));
+                GUI.skin.label.fontSize = prevSize;
+                GUI.color = prevColor;
+                GUI.matrix = prevMatrix;
+                return;
             }
             GUI.Label(new Rect(200, 8, 1500, 26), line);
             GUI.skin.label.fontSize = prevSize;

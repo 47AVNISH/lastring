@@ -69,10 +69,23 @@ namespace LastRing.Unity
         public static Vector2 EnterPos => new Vector2(W + EnterCenter.x, H + EnterCenter.y);
         public static Vector2 AbilityPos => new Vector2(W + AbilityCenter.x, H + AbilityCenter.y);
         public static Vector2 AimPos => new Vector2(W + AimCenter.x, H + AimCenter.y);
-        // Scoreboard (K/D) button: fixed under the pause/FPP row top-right.
-        // Stored bottom-left origin like the rest of HudLayout.
-        public static Vector2 ScorePos => new Vector2(W - 74f, H - 148f);
+        // Scoreboard (K/D) button: top-right, right under the pause/FPP row —
+        // same top-origin GUI space PxToGui produces (y grows down), so this
+        // must match HUD's drawn circle at (w - 74, 148) exactly. Storing it
+        // bottom-right (H - 148) hit-tested empty air while every K/D tap
+        // fell through into the look-drag path and spun the camera.
+        public static Vector2 ScorePos => new Vector2(W - 74f, 148f);
         public const float ScoreR = 34f;
+
+        // Plain IMGUI buttons in the HUD's top-right corner (pause / TPP-FPP).
+        // They are hit-tested here purely to CONSUME the tap: the click itself
+        // stays with IMGUI (so touch, the F1 mouse preview and desktop all
+        // behave identically), but without this exclusion the tap fell through
+        // into the look-drag path — touching pause/FPP spun the camera, and
+        // the pause tap stranded a stale look-touch id that killed the camera
+        // the moment the menu closed.
+        public static Rect PauseRect => new Rect(W - 76f, 12f, 60f, 44f);
+        public static Rect FppRect => new Rect(W - 152f, 12f, 68f, 44f);
 
         /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
         public static bool OnButton(Vector2 gui)
@@ -87,7 +100,9 @@ namespace LastRing.Unity
                 || (gui - EnterPos).sqrMagnitude <= EnterR * EnterR
                 || (gui - AbilityPos).sqrMagnitude <= AbilityR * AbilityR
                 || (gui - AimPos).sqrMagnitude <= AimR * AimR
-                || (gui - ScorePos).sqrMagnitude <= ScoreR * ScoreR;
+                || (gui - ScorePos).sqrMagnitude <= ScoreR * ScoreR
+                || PauseRect.Contains(gui)
+                || FppRect.Contains(gui);
         }
 
         // Movement stick zone: left 45% of the screen, below 35% from top.
@@ -233,6 +248,13 @@ namespace LastRing.Unity
                 BuyQueued = -1;
                 AbilityQueued = false;
                 FppQueued = false;
+                // Pause ate the gesture mid-touch: drop every tracked finger
+                // so the menu close can't resume a stale drag (which left the
+                // camera dead — or jumping wildly from an old position — the
+                // first time pause/FPP was tapped on a phone).
+                _moveTouchId = -1;
+                _lookTouchId = -1;
+                _synthDown = false;
                 return;
             }
 
