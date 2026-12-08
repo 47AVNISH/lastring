@@ -101,6 +101,11 @@ namespace LastRing.Unity
         }
 
         /// <summary>Move from input; call every frame while alive and in a match.</summary>
+        /// <summary>Set by GroundProbe: the short feet-down ray proved ground
+        /// contact this frame even when the CharacterController's own sweep
+        /// missed it (see GroundProbe).</summary>
+        private bool _groundProbe;
+
         public void TickMovement(float dt)
         {
             if (!Alive) return;
@@ -144,7 +149,7 @@ namespace LastRing.Unity
             _vel.x = flat.x;
             _vel.z = flat.z;
 
-            Grounded = Ctrl.isGrounded;
+            Grounded = Ctrl.isGrounded || _groundProbe;
             if (Grounded && _vel.y < 0f) _vel.y = -2f;
             if (InputManager.JumpQueued && Grounded && !downed) _vel.y = Rules.JumpSpeed;
             InputManager.JumpQueued = false;
@@ -174,10 +179,12 @@ namespace LastRing.Unity
                 // the original spot would drop us on a platform crown we have
                 // already been slid off, leaving us to fall 3 m for no reason.
                 Unstick(ref p);
-                p.y = SurfaceBelow(p.x, p.z);
+                p.y = SurfaceBelow(p.x, p.z) + Ctrl.skinWidth;
                 _vel.y = 0f;
             }
+            GroundProbe(ref p);
             transform.position = p;
+            Grounded = Ctrl.isGrounded || _groundProbe;
             transform.rotation = Quaternion.Euler(0f, Yaw, 0f);
 
             Moving = move.sqrMagnitude > 0.01f;
@@ -206,6 +213,38 @@ namespace LastRing.Unity
                 out var hit, 300f, mask, QueryTriggerInteraction.Ignore))
                 return hit.point.y;
             return 0f;
+        }
+
+        /// <summary>Raycast ground check from just above the feet. The
+        /// CharacterController's own isGrounded can miss: spawn and rescue
+        /// both land the capsule at exactly the surface height, and a
+        /// downward sweep that starts coincident with the floor reports no
+        /// contact on some platforms (seen on device — grounded read 0,
+        /// gravity accumulated, the capsule sank through the floor and the
+        /// rescue dropped it flush again: an endless fall/snap loop). This
+        /// ray proves contact regardless of sweep behaviour, and any capsule
+        /// at or below the skin band is lifted back to surface + skinWidth
+        /// so the next sweep has clear space to hit. The origin stays near
+        /// the feet, so a roof overhead (which SurfaceBelow's sky-high ray
+        /// would hit) is never mistaken for the floor below.</summary>
+        private void GroundProbe(ref Vector3 p)
+        {
+            // Ascending (jump apex frames): never claim ground mid-flight,
+            // or a held jump button would chain jumps.
+            if (_vel.y > 0f) { _groundProbe = false; return; }
+
+            const int mask = ~((1 << 8) | (1 << 9));
+            const float above = 0.25f;
+            float reach = Ctrl.skinWidth + 0.15f; // floors up to ~23 cm below the feet
+            if (!Physics.Raycast(new Vector3(p.x, p.y + above, p.z), Vector3.down,
+                    out var hit, above + reach, mask, QueryTriggerInteraction.Ignore))
+            {
+                _groundProbe = false;
+                return;
+            }
+            _groundProbe = true;
+            float rest = hit.point.y + Ctrl.skinWidth;
+            if (p.y < rest) p.y = rest; // flush or sunk: lift onto the surface
         }
 
         /// <summary>Slide horizontally out of any solid the rescue landed us
@@ -339,6 +378,7 @@ namespace LastRing.Unity
             Ctrl.enabled = false;
             transform.position = new Vector3(x, y, z);
             Ctrl.enabled = true;
+            _groundProbe = false; // unknown ground state at the new spot
             Yaw = yaw;
             transform.rotation = Quaternion.Euler(0f, yaw, 0f);
             _vel = Vector3.zero;
