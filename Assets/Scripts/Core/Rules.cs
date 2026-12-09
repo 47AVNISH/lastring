@@ -4,7 +4,16 @@ namespace LastRing.Core
 {
     public enum Team : byte { Alpha = 0, Bravo = 1 }
 
-    public enum WeaponId : byte { None = 0, Rifle = 1, Shotgun = 2, Pistol = 3 }
+    public enum WeaponId : byte
+    {
+        None = 0,
+        Rifle = 1,
+        Shotgun = 2,
+        Pistol = 3,
+        Smg = 4,
+        Dmr = 5,
+        Sniper = 6,
+    }
 
     public enum GameState : byte
     {
@@ -58,6 +67,37 @@ namespace LastRing.Core
             Spread = 1.8f, AdsSpread = 0.9f, Automatic = false,
         };
 
+        // SMG: the close-range bullet hose — fastest fire, small hit.
+        public static readonly Def Smg = new Def
+        {
+            Id = WeaponId.Smg, Name = "SMG",
+            Damage = 14f, Pellets = 1, Range = 46f,
+            FireInterval = 0.065f, MagSize = 32, ReloadTime = 1.6f,
+            Spread = 3.4f, AdsSpread = 1.2f, Automatic = true,
+        };
+
+        // DMR: one tap per press, hits hard at range, rewards patience.
+        public static readonly Def Dmr = new Def
+        {
+            Id = WeaponId.Dmr, Name = "DMR",
+            Damage = 40f, Pellets = 1, Range = 110f,
+            FireInterval = 0.30f, MagSize = 10, ReloadTime = 2.2f,
+            Spread = 1.1f, AdsSpread = 0.22f, Automatic = false,
+        };
+
+        // Sniper: the slowest, hardest hit — a clean body shot plus one
+        // follow-up finishes an unarmoured target; armour still buys time.
+        public static readonly Def Sniper = new Def
+        {
+            Id = WeaponId.Sniper, Name = "SNIPER",
+            Damage = 78f, Pellets = 1, Range = 180f,
+            FireInterval = 1.05f, MagSize = 5, ReloadTime = 2.8f,
+            Spread = 1.4f, AdsSpread = 0.04f, Automatic = false,
+        };
+
+        /// <summary>Every weapon a loot roll can produce (ids 1..count).</summary>
+        public const int RollableCount = 6;
+
         public static Def Get(WeaponId id)
         {
             switch (id)
@@ -65,6 +105,9 @@ namespace LastRing.Core
                 case WeaponId.Rifle: return Rifle;
                 case WeaponId.Shotgun: return Shotgun;
                 case WeaponId.Pistol: return Pistol;
+                case WeaponId.Smg: return Smg;
+                case WeaponId.Dmr: return Dmr;
+                case WeaponId.Sniper: return Sniper;
                 default: return Pistol;
             }
         }

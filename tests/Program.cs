@@ -64,6 +64,7 @@ namespace LastRing.Tests
             Run("Airdrops: schedule, fall, Epic+ loot", TestAirdrops);
             Run("Buy stations: offers, caps, kill credits", TestBuys);
             Run("Classes: abilities, cooldowns, effects", TestClasses);
+            Run("Weapons: new classes, roll table, tradeoffs", TestWeaponVariety);
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0
@@ -1849,6 +1850,49 @@ namespace LastRing.Tests
             var br = new ByteReader(payload);
             AssertEq(2, br.I32(), "station id");
             AssertEq(4, br.I32(), "offer index");
+        }
+
+        private static void TestWeaponVariety()
+        {
+            AssertEq(6, Weapons.RollableCount, "rollable weapon count");
+
+            var ids = new[]
+            {
+                WeaponId.Rifle, WeaponId.Shotgun, WeaponId.Pistol,
+                WeaponId.Smg, WeaponId.Dmr, WeaponId.Sniper,
+            };
+            for (int i = 0; i < ids.Length; i++)
+            {
+                var d = Weapons.Get(ids[i]);
+                AssertEq(ids[i], d.Id, "def id " + ids[i]);
+                Assert(d.Damage > 0f, "damage " + ids[i]);
+                Assert(d.Range > 0f, "range " + ids[i]);
+                Assert(d.MagSize > 0, "mag " + ids[i]);
+                Assert(d.FireInterval > 0f, "fire interval " + ids[i]);
+                // The roll expression is (WeaponId)(1 + rng.Range(0, count)),
+                // so every rollable id must be exactly 1 + its table index.
+                AssertEq(1 + i, (int)ids[i], "roll index " + ids[i]);
+            }
+
+            // Distinct class identities, so a loot drop actually changes play.
+            Assert(Weapons.Smg.FireInterval < Weapons.Rifle.FireInterval,
+                "smg fires faster than rifle");
+            Assert(Weapons.Smg.MagSize >= Weapons.Rifle.MagSize, "smg magazine");
+            Assert(Weapons.Sniper.Damage > Weapons.Dmr.Damage, "sniper > dmr damage");
+            Assert(Weapons.Dmr.Damage > Weapons.Smg.Damage, "dmr > smg damage");
+            Assert(Weapons.Dmr.Range > Weapons.Smg.Range, "dmr outranges smg");
+            Assert(Weapons.Shotgun.Pellets > 1, "shotgun still multi-pellet");
+
+            // Every loot/airdrop/buy roll resolves to a real gun with stats.
+            for (uint seed = 1; seed <= 60u; seed++)
+            {
+                var id = (WeaponId)(1 + (int)(seed % (uint)Weapons.RollableCount));
+                var g = WeaponInstance.Roll(id, new Prng(seed));
+                AssertEq(id, g.Base, "rolled base " + seed);
+                Assert(g.Damage > 0f, "rolled damage " + seed);
+                Assert(g.MagSize > 0, "rolled mag " + seed);
+                Assert(g.Def.Id == id, "rolled def " + seed);
+            }
         }
 
         private static void TestClasses()

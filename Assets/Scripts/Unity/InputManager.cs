@@ -46,47 +46,33 @@ namespace LastRing.Unity
             new Vector2((px.x - SafeOriginPx.x) / Scale,
                         (Screen.height - SafeOriginPx.y - px.y) / Scale);
 
-        // Touch buttons (bottom-right cluster).
-        public static readonly Vector2 FireCenter = new Vector2(-150f, -160f); // from bottom-right
+        // Touch buttons. Centres come from HudConfig (player-customisable,
+        // persisted); the radii stay fixed so drawing and hit-testing agree.
         public const float FireR = 76f;
-        public static readonly Vector2 JumpCenter = new Vector2(-320f, -95f);
         public const float JumpR = 52f;
-        public static readonly Vector2 ReloadCenter = new Vector2(-310f, -255f);
         public const float ReloadR = 48f;
-        public static readonly Vector2 SwitchCenter = new Vector2(-150f, -350f);
         public const float SwitchR = 48f;
-        public static readonly Vector2 GrenadeCenter = new Vector2(-470f, -170f);
         public const float GrenadeR = 48f;
-        public static readonly Vector2 MedkitCenter = new Vector2(-460f, -320f);
         public const float MedkitR = 48f;
-        public static readonly Vector2 ReviveCenter = new Vector2(-310f, -425f);
         public const float ReviveR = 54f;
-        public static readonly Vector2 EnterCenter = new Vector2(-475f, -432f);
         public const float EnterR = 54f;
-        public static readonly Vector2 AbilityCenter = new Vector2(-485f, -55f);
         public const float AbilityR = 50f;
-        // ADS (aim-down-sights) toggle — clear of fire/jump/grenade so a
-        // thumb can't fat-finger it, still inside the right-thumb arc.
-        public static readonly Vector2 AimCenter = new Vector2(-620f, -140f);
         public const float AimR = 54f;
-
-        public static Vector2 FirePos => new Vector2(W + FireCenter.x, H + FireCenter.y);
-        public static Vector2 JumpPos => new Vector2(W + JumpCenter.x, H + JumpCenter.y);
-        public static Vector2 ReloadPos => new Vector2(W + ReloadCenter.x, H + ReloadCenter.y);
-        public static Vector2 SwitchPos => new Vector2(W + SwitchCenter.x, H + SwitchCenter.y);
-        public static Vector2 GrenadePos => new Vector2(W + GrenadeCenter.x, H + GrenadeCenter.y);
-        public static Vector2 MedkitPos => new Vector2(W + MedkitCenter.x, H + MedkitCenter.y);
-        public static Vector2 RevivePos => new Vector2(W + ReviveCenter.x, H + ReviveCenter.y);
-        public static Vector2 EnterPos => new Vector2(W + EnterCenter.x, H + EnterCenter.y);
-        public static Vector2 AbilityPos => new Vector2(W + AbilityCenter.x, H + AbilityCenter.y);
-        public static Vector2 AimPos => new Vector2(W + AimCenter.x, H + AimCenter.y);
-        // Scoreboard (K/D) button: top-right, right under the pause/FPP row —
-        // same top-origin GUI space PxToGui produces (y grows down), so this
-        // must match HUD's drawn circle at (w - 74, 148) exactly. Storing it
-        // bottom-right (H - 148) hit-tested empty air while every K/D tap
-        // fell through into the look-drag path and spun the camera.
-        public static Vector2 ScorePos => new Vector2(W - 74f, 148f);
         public const float ScoreR = 34f;
+
+        public static Vector2 FirePos => HudConfig.Pos((int)HudCtrl.Fire);
+        public static Vector2 JumpPos => HudConfig.Pos((int)HudCtrl.Jump);
+        public static Vector2 ReloadPos => HudConfig.Pos((int)HudCtrl.Reload);
+        public static Vector2 SwitchPos => HudConfig.Pos((int)HudCtrl.Switch);
+        public static Vector2 GrenadePos => HudConfig.Pos((int)HudCtrl.Grenade);
+        public static Vector2 MedkitPos => HudConfig.Pos((int)HudCtrl.Medkit);
+        public static Vector2 RevivePos => HudConfig.Pos((int)HudCtrl.Revive);
+        public static Vector2 EnterPos => HudConfig.Pos((int)HudCtrl.Enter);
+        public static Vector2 AbilityPos => HudConfig.Pos((int)HudCtrl.Ability);
+        public static Vector2 AimPos => HudConfig.Pos((int)HudCtrl.Aim);
+        // Scoreboard (K/D) button: top-right area, same top-origin GUI space
+        // PxToGui produces (y grows down).
+        public static Vector2 ScorePos => HudConfig.Pos((int)HudCtrl.Score);
 
         // Plain IMGUI buttons in the HUD's top-right corner (pause / TPP-FPP).
         // They are hit-tested here purely to CONSUME the tap: the click itself
@@ -104,6 +90,12 @@ namespace LastRing.Unity
         public static Rect PauseResumeRect => new Rect(W * 0.5f - 160f, H * 0.48f, 320f, 60f);
         public static Rect PauseSettingsRect => new Rect(W * 0.5f - 160f, H * 0.48f + 76f, 320f, 60f);
         public static Rect PauseLeaveRect => new Rect(W * 0.5f - 160f, H * 0.48f + 152f, 320f, 60f);
+        public static Rect PauseCustomizeRect => new Rect(W * 0.5f - 160f, H * 0.48f + 228f, 320f, 60f);
+
+        // HUD edit-mode toolbar (top centre). Drawn as labels, hit-tested
+        // here like every other control.
+        public static Rect EditDoneRect => new Rect(W * 0.5f + 12f, 12f, 150f, 48f);
+        public static Rect EditResetRect => new Rect(W * 0.5f - 162f, 12f, 150f, 48f);
 
         /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
         public static bool OnButton(Vector2 gui)
@@ -175,7 +167,9 @@ namespace LastRing.Unity
         public static bool AbilityQueued;  // C key / ability button press
         public static bool FppQueued;      // V key: TPP/FPP view toggle
         public static bool PauseQueued;    // touch pause button press
-        public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave
+        public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave / 4 customize
+        public static bool HudEdit;        // HUD layout edit mode (opened from pause)
+        public static int HudEditChoice;   // edit toolbar: 1 done / 2 reset
         // Last finger-down context, for the diag log (see GameManager.TapDiag).
         public static Vector2 LastTapPx;
         public static Vector2 LastTapGui;
@@ -197,9 +191,20 @@ namespace LastRing.Unity
         public static float MouseSensitivity = 0.20f;
         public static float TouchSensitivity = 0.14f;
 
+        // Gyroscope: 0 off, 1 always, 2 only while aiming down sights.
+        // Applied by Settings.Apply(). Rate comes from the device gyro in
+        // screen space, so the phone's physical orientation is already
+        // accounted for (see SampleGyro).
+        public static int GyroMode;
+        public static float GyroSens = 1.2f;
+
         private static int _moveTouchId = -1;
         private static int _lookTouchId = -1;
         private static bool _synthDown;   // F1 preview: mouse button currently "touching"
+        private static bool _gyroOn;
+        private static int _editDragId = -1;
+        private static int _editCtrl = -1;
+        private static Vector2 _editGrab;
 
         /// <summary>The one touch shape the hit-test loop consumes — real
         /// fingers and the F1 mouse preview both map into it, so the preview
@@ -231,9 +236,12 @@ namespace LastRing.Unity
             PauseQueued = false;
             FppQueued = false;
             PauseChoice = 0;
+            HudEditChoice = 0;
             _moveTouchId = -1;
             _lookTouchId = -1;
             _synthDown = false;
+            _editDragId = -1;
+            _editCtrl = -1;
             AimHeld = false;
             AimToggle = false;
             ScoreHeld = false;
@@ -287,12 +295,14 @@ namespace LastRing.Unity
                 // Do NOT return: the pause menu's own rows are read here, for
                 // the same reason the pause button is (IMGUI can miss taps on
                 // a scaled canvas).
-                SamplePausedTouch();
+                if (HudEdit) SampleHudEdit();
+                else SamplePausedTouch();
                 return;
             }
 
             if (TouchMode) SampleTouch();
             else SampleDesktop();
+            SampleGyro();
         }
 
         private static void SampleDesktop()
@@ -374,7 +384,143 @@ namespace LastRing.Unity
             if (HudLayout.PauseResumeRect.Contains(gui)) { PauseChoice = 1; hit = true; }
             else if (HudLayout.PauseSettingsRect.Contains(gui)) { PauseChoice = 2; hit = true; }
             else if (HudLayout.PauseLeaveRect.Contains(gui)) { PauseChoice = 3; hit = true; }
+            else if (HudLayout.PauseCustomizeRect.Contains(gui)) { PauseChoice = 4; hit = true; }
             LastTapButton = hit;
+        }
+
+        /// <summary>HUD layout editor: drag any control to a new spot, RESET
+        /// restores the shipped layout, DONE returns to the pause menu.
+        /// Runs while input is suppressed (the game is paused), and reports
+        /// the outcome through HudEditChoice so GameManager owns the state
+        /// change — same pattern as the pause menu.</summary>
+        private static void SampleHudEdit()
+        {
+            Vector2 pos = default;
+            bool began = false, held = false, ended = false;
+            int id = -1;
+
+            // Real fingers first; the F1 mouse preview stands in as -99.
+            // The finger that owns the drag wins over every other touch, and
+            // a new Began only starts a drag when nothing is being dragged —
+            // otherwise a second finger resting on the screen would steal
+            // the update stream mid-drag.
+            int chosen = -1;
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                if (Input.GetTouch(i).fingerId == _editDragId && _editDragId != -1)
+                { chosen = i; break; }
+            }
+            if (chosen < 0 && _editDragId == -1)
+            {
+                for (int i = 0; i < Input.touchCount; i++)
+                {
+                    if (Input.GetTouch(i).phase == TouchPhase.Began)
+                    { chosen = i; break; }
+                }
+            }
+            if (chosen >= 0)
+            {
+                var t = Input.GetTouch(chosen);
+                pos = t.position;
+                id = t.fingerId;
+                began = t.phase == TouchPhase.Began;
+                held = t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary;
+                ended = t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled;
+            }
+            else if (Input.touchCount == 0)
+            {
+                bool down = Input.GetMouseButtonDown(0);
+                bool on = Input.GetMouseButton(0);
+                bool up = Input.GetMouseButtonUp(0);
+                if (down || on || up || _synthDown)
+                {
+                    if (down) _synthDown = true;
+                    pos = Input.mousePosition;
+                    id = -99;
+                    began = down;
+                    held = on && !down;
+                    ended = up && !down;
+                    if (ended) _synthDown = false;
+                }
+            }
+            else return; // fingers down but none belongs to this drag
+
+            if (!began && !held && !ended) return;
+
+            Vector2 gui = HudLayout.PxToGui(pos);
+            if (began)
+            {
+                LastTapPx = pos;
+                LastTapGui = gui;
+                LastTapTime = Time.time;
+                LastTapButton = false;
+
+                if (HudLayout.EditDoneRect.Contains(gui)) { HudEditChoice = 1; return; }
+                if (HudLayout.EditResetRect.Contains(gui)) { HudEditChoice = 2; return; }
+
+                int c = HudConfig.Hit(gui);
+                if (c >= 0)
+                {
+                    _editCtrl = c;
+                    _editDragId = id;
+                    _editGrab = gui - HudConfig.Pos(c);
+                    LastTapButton = true;
+                }
+            }
+            else if (held)
+            {
+                if (id == _editDragId && _editCtrl >= 0)
+                    HudConfig.SetPos(_editCtrl, gui - _editGrab);
+            }
+            else if (ended)
+            {
+                if (id == _editDragId)
+                {
+                    if (_editCtrl >= 0)
+                    {
+                        HudConfig.SetPos(_editCtrl, gui - _editGrab);
+                        HudConfig.Save();
+                    }
+                    _editDragId = -1;
+                    _editCtrl = -1;
+                }
+            }
+        }
+
+        /// <summary>Gyroscope look. rotationRateUnbiased is angular velocity
+        /// in DEVICE axes, so it is rotated into screen axes per the current
+        /// orientation before it becomes camera yaw (x) and pitch (y). Both
+        /// components share a sign, so one "invert" would flip the pair if a
+        /// platform ever reports the opposite landscape convention.</summary>
+        private static void SampleGyro()
+        {
+            bool want = GyroMode > 0 && SystemInfo.supportsGyroscope;
+            if (Input.gyro.enabled != want)
+            {
+                if (!want) { Input.gyro.enabled = false; _gyroOn = false; }
+                else { Input.gyro.enabled = true; _gyroOn = true; }
+            }
+            if (!want || !_gyroOn) return;
+            if (GyroMode == 2 && !AimActive) return;
+
+            Vector3 r = Input.gyro.rotationRateUnbiased;
+            Vector2 rate;
+            switch (Screen.orientation)
+            {
+                case ScreenOrientation.LandscapeLeft:
+                    rate = new Vector2(-r.x, -r.y); break;
+                case ScreenOrientation.LandscapeRight:
+                    rate = new Vector2(r.x, r.y); break;
+                case ScreenOrientation.PortraitUpsideDown:
+                    rate = new Vector2(r.y, -r.x); break;
+                default: // Portrait
+                    rate = new Vector2(-r.y, r.x); break;
+            }
+
+            // rate (rad/s) -> degrees this frame. Negative yaw rate when the
+            // phone turns right, positive pitch when the screen tips down:
+            // the mappings above already carry those signs.
+            LookDelta += rate * (Mathf.Rad2Deg * Time.deltaTime * GyroSens);
         }
 
         private static void SampleTouch()

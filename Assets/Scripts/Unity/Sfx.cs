@@ -40,6 +40,37 @@ namespace LastRing.Unity
                 return noise * 0.6f + thump * 0.9f;
             });
 
+            // SMG: short, high, dry crack — the fastest firing gun needs the
+            // cheapest tail or overlapping shots turn into mush.
+            Clips["smg"] = Make("smg", 0.07f, (t, n) =>
+            {
+                float env = Mathf.Exp(-t * 70f);
+                float noise = (float)(n * 2 - 1) * env;
+                float thump = Mathf.Sin(2f * Mathf.PI * 150f * t) * Mathf.Exp(-t * 40f);
+                return noise * 0.5f + thump * 0.6f;
+            });
+
+            // DMR: one hard, mid-pitched report per trigger press.
+            Clips["dmr"] = Make("dmr", 0.22f, (t, n) =>
+            {
+                float env = Mathf.Exp(-t * 30f);
+                float noise = (float)(n * 2 - 1) * env;
+                float crack = Mathf.Sin(2f * Mathf.PI * 210f * t) * Mathf.Exp(-t * 34f);
+                float body = Mathf.Sin(2f * Mathf.PI * 80f * t) * Mathf.Exp(-t * 18f);
+                return noise * 0.55f + crack * 0.5f + body * 0.7f;
+            });
+
+            // Sniper: deep boom with a long decaying tail.
+            Clips["sniper"] = Make("sniper", 0.5f, (t, n) =>
+            {
+                float env = Mathf.Exp(-t * 9f);
+                float noise = (float)(n * 2 - 1) * env * 0.55f;
+                float boom = Mathf.Sin(2f * Mathf.PI * Mathf.Lerp(95f, 40f, t / 0.5f) * t)
+                    * Mathf.Exp(-t * 7f);
+                float crack = Mathf.Sin(2f * Mathf.PI * 900f * t) * Mathf.Exp(-t * 60f) * 0.5f;
+                return noise + boom * 0.95f + crack;
+            });
+
             Clips["hit"] = Make("hit", 0.05f, (t, n) =>
                 Mathf.Sin(2f * Mathf.PI * 950f * t) * Mathf.Exp(-t * 70f));
 

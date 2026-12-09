@@ -1320,7 +1320,7 @@ namespace LastRing.Core
                 AddLoot(ref id, LootKind.Ammo, 0, null, rng);
             for (int i = 0; i < Rules.WeaponPickupCount; i++)
             {
-                var wid = (WeaponId)(1 + rng.Range(0, 3));
+                var wid = (WeaponId)(1 + rng.Range(0, Weapons.RollableCount));
                 AddLoot(ref id, LootKind.Weapon, 0, WeaponInstance.Roll(wid, rng), rng);
             }
             for (int i = 0; i < Rules.ArmorPickupCount; i++)
@@ -1423,7 +1423,7 @@ namespace LastRing.Core
                 if (!Blocked(x, z, Rules.AirdropCrateRadius)) break;
             }
             var gun = WeaponInstance.Roll(
-                (WeaponId)(1 + rng.Range(0, 3)), rng, Rules.AirdropMinRarity);
+                (WeaponId)(1 + rng.Range(0, Weapons.RollableCount)), rng, Rules.AirdropMinRarity);
             var pk = AddAirdrop(Rules.AirdropIdBase + _airdropSeq++,
                 x, Rules.AirdropSpawnHeight, z,
                 (byte)LootKind.Weapon, 0, (byte)gun.Base,
@@ -1558,7 +1558,7 @@ namespace LastRing.Core
             {
                 var rng = new Prng(Seed ^ 0xB0B0B0Bu ^ (uint)(p.Id * 31 + p.Credits));
                 var gun = WeaponInstance.Roll(
-                    (WeaponId)(1 + rng.Range(0, 3)), rng, Rules.BuyGunMinRarity);
+                    (WeaponId)(1 + rng.Range(0, Weapons.RollableCount)), rng, Rules.BuyGunMinRarity);
                 return ApplyLoot(p, new Pickup
                 { Kind = LootKind.Weapon, Gun = gun }, allowReplaceActive: false);
             }

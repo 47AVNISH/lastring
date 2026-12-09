@@ -1,0 +1,23 @@
+<!-- Keep the primitive collider types in every build (IL2CPP managed
+     stripping). WorldBuilder creates its arena with GameObject.CreatePrimitive,
+     whose collider is added natively, so the stripper saw no managed reference
+     to BoxCollider/SphereCollider and removed the types: the Android build had
+     28 colliders instead of 387, every physics ray missed, and the player
+     fell through the map. The code now also calls AddComponent<BoxCollider>()
+     explicitly; this file is the belt-and-braces guarantee for anything else
+     that relies on an implicit primitive collider. -->
+<linker>
+  <assembly fullname="UnityEngine.PhysicsModule">
+    <type fullname="UnityEngine.BoxCollider" preserve="all" />
+    <type fullname="UnityEngine.SphereCollider" preserve="all" />
+    <type fullname="UnityEngine.CapsuleCollider" preserve="all" />
+    <type fullname="UnityEngine.MeshCollider" preserve="all" />
+    <type fullname="UnityEngine.CharacterController" preserve="all" />
+    <type fullname="UnityEngine.Physics" preserve="all" />
+    <type fullname="UnityEngine.RaycastHit" preserve="all" />
+  </assembly>
+  <assembly fullname="UnityEngine.CoreModule">
+    <type fullname="UnityEngine.PrimitiveType" preserve="all" />
+    <type fullname="UnityEngine.GameObject" preserve="all" />
+  </assembly>
+</linker>

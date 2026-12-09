@@ -13,6 +13,8 @@ namespace LastRing.Unity
         public static float Volume = 1f;         // 0 .. 1, step 0.1
         public static bool Shadows = true;
         public static int Msaa = 2;              // 0 / 2 / 4
+        public static int GyroMode;              // 0 off / 1 always / 2 ADS only
+        public static float GyroSens = 1.2f;     // 0.2 .. 3.0, step 0.1
 
         public static void Load()
         {
@@ -21,6 +23,8 @@ namespace LastRing.Unity
             Volume = Mathf.Clamp01(PlayerPrefs.GetFloat("set.vol", 1f));
             Shadows = PlayerPrefs.GetInt("set.shadows", 1) == 1;
             Msaa = PlayerPrefs.GetInt("set.msaa", Application.isMobilePlatform ? 2 : 4);
+            GyroMode = Mathf.Clamp(PlayerPrefs.GetInt("set.gyro", 0), 0, 2);
+            GyroSens = Mathf.Clamp(PlayerPrefs.GetFloat("set.gyroSens", 1.2f), 0.2f, 3.0f);
             Apply();
         }
 
@@ -31,6 +35,8 @@ namespace LastRing.Unity
             PlayerPrefs.SetFloat("set.vol", Volume);
             PlayerPrefs.SetInt("set.shadows", Shadows ? 1 : 0);
             PlayerPrefs.SetInt("set.msaa", Msaa);
+            PlayerPrefs.SetInt("set.gyro", GyroMode);
+            PlayerPrefs.SetFloat("set.gyroSens", GyroSens);
             PlayerPrefs.Save();
             Apply();
         }
@@ -41,6 +47,8 @@ namespace LastRing.Unity
         {
             InputManager.TouchSensitivity = SensTouch;
             InputManager.MouseSensitivity = SensMouse;
+            InputManager.GyroMode = GyroMode;
+            InputManager.GyroSens = GyroSens;
             Sfx.Volume = Volume;
             QualitySettings.shadows = Shadows ? ShadowQuality.All : ShadowQuality.Disable;
             QualitySettings.antiAliasing = Msaa;

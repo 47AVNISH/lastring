@@ -87,7 +87,11 @@ namespace LastRing.Unity
                 {
                     DrawWorldLabels();
                     DrawCombatHud(w, h);
-                    if (InputManager.TouchMode && _gm.Local != null) DrawTouchControls(w, h);
+                    // The live touch cluster is hidden while paused/editing:
+                    // the pause rows sit where the thumb controls were, and
+                    // the layout editor draws its own outlined copy instead.
+                    if (InputManager.TouchMode && _gm.Local != null && !_gm.Paused)
+                        DrawTouchControls(w, h);
 
                     // Post-match results cover the combat HUD; the scoreboard
                     // (TAB / K-D button) sits on top during live play.
@@ -98,13 +102,15 @@ namespace LastRing.Unity
                     else if (_gm.State == GameState.Lobby && _gm.Mode == AppMode.Host) DrawHostLobby(w, h);
                     else if (_gm.State == GameState.Lobby) DrawClientLobby(w, h);
 
-                    if (_gm.Paused) DrawPause(w, h);
+                    if (InputManager.HudEdit) DrawHudEdit(w, h);
+                    else if (_gm.Paused) DrawPause(w, h);
                 }
 
                 // Settings is the top-most layer (menu or pause beneath);
                 // leaving the pause screen closes it automatically.
                 if (_settingsOpen && _gm.Mode != AppMode.Menu && !_gm.Paused)
                     _settingsOpen = false;
+                if (InputManager.HudEdit && _settingsOpen) _settingsOpen = false;
                 if (_settingsOpen) DrawSettings(w, h);
             }
             finally
@@ -525,6 +531,59 @@ namespace LastRing.Unity
             GUI.Label(HudLayout.PauseResumeRect, "RESUME", _btnBig);
             GUI.Label(HudLayout.PauseSettingsRect, "SETTINGS", _btn);
             GUI.Label(HudLayout.PauseLeaveRect, "LEAVE GAME", _btn);
+            GUI.Label(HudLayout.PauseCustomizeRect, "CUSTOMIZE HUD", _btn);
+        }
+
+        /* ================= HUD layout editor ================= */
+
+        /// <summary>Drag-anywhere control layout (CODM/PUBGM style). Every
+        /// button is outlined with its name; InputManager drives the drags
+        /// and the DONE/RESET rows, so this is pure drawing.</summary>
+        private void DrawHudEdit(float w, float h)
+        {
+            Dim(0.6f);
+            GUI.Label(new Rect(0, h * 0.06f, w, 44), "CUSTOMIZE HUD", _title);
+            var hint = new GUIStyle(_small);
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.fontSize = 18;
+            hint.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
+            GUI.Label(new Rect(0, h * 0.06f + 40f, w, 26),
+                "DRAG ANY CONTROL TO MOVE IT", hint);
+
+            if (!InputManager.TouchMode)
+                GUI.Label(new Rect(0, h * 0.06f + 66f, w, 24),
+                    "touch layout preview is off - press F1", hint);
+
+            var ring = new Color(1f, 0.8f, 0.25f, 0.85f);
+            for (int i = 0; i < HudConfig.Count; i++)
+            {
+                Vector2 c = HudConfig.Pos(i);
+                float r = HudConfig.Radius(i);
+                DrawRing(c, r + 4f, ring);
+                var st = new GUIStyle(_small);
+                st.alignment = TextAnchor.MiddleCenter;
+                st.fontSize = 15;
+                st.normal.textColor = new Color(1f, 1f, 1f, 0.9f);
+                GUI.Label(new Rect(c.x - 80, c.y + r + 2, 160, 22), HudConfig.Name(i), st);
+            }
+
+            DrawPanel(HudLayout.EditResetRect, 0.6f);
+            GUI.Label(HudLayout.EditResetRect, "RESET", _btnBig);
+            DrawPanel(HudLayout.EditDoneRect, 0.6f);
+            GUI.Label(HudLayout.EditDoneRect, "DONE", _btnBig);
+        }
+
+        /// <summary>Hollow circle drawn as a dotted outline (uses the shared
+        /// circle texture, so there is no line renderer or extra state).</summary>
+        private void DrawRing(Vector2 c, float r, Color col)
+        {
+            const int seg = 36;
+            for (int i = 0; i < seg; i++)
+            {
+                float a = i * Mathf.PI * 2f / seg;
+                DrawCircle(c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * r,
+                    2.6f, col);
+            }
         }
 
         /* ================= settings ================= */
@@ -532,13 +591,19 @@ namespace LastRing.Unity
         private void DrawSettings(float w, float h)
         {
             Dim(0.74f);
-            GUI.Label(new Rect(0, h * 0.10f, w, 60), "SETTINGS", _title);
+            GUI.Label(new Rect(0, h * 0.06f, w, 52), "SETTINGS", _title);
 
-            float x = w * 0.5f - 270f, y = h * 0.30f;
-            const float rowW = 540f, rowH = 50f, gap = 10f;
+            float x = w * 0.5f - 270f, y = h * 0.19f;
+            const float rowW = 540f, rowH = 46f, gap = 6f;
 
             StepRow(new Rect(x, y, rowW, rowH), "TOUCH SENSITIVITY",
                 ref Settings.SensTouch, 0.05f, 0.35f, 0.02f, "0.00");
+            y += rowH + gap;
+            CycleRow(new Rect(x, y, rowW, rowH), "GYROSCOPE",
+                ref Settings.GyroMode, _gyroLabels);
+            y += rowH + gap;
+            StepRow(new Rect(x, y, rowW, rowH), "GYRO SENSITIVITY",
+                ref Settings.GyroSens, 0.2f, 3.0f, 0.1f, "0.0");
             y += rowH + gap;
             StepRow(new Rect(x, y, rowW, rowH), "MOUSE SENSITIVITY",
                 ref Settings.SensMouse, 0.05f, 0.60f, 0.05f, "0.00");
@@ -549,14 +614,16 @@ namespace LastRing.Unity
             ToggleRow(new Rect(x, y, rowW, rowH), "SHADOWS", ref Settings.Shadows);
             y += rowH + gap;
             CycleRow(new Rect(x, y, rowW, rowH), "ANTI-ALIASING", ref Settings.Msaa);
-            y += rowH + gap + 16f;
+            y += rowH + gap + 10f;
 
-            if (Button(new Rect(w * 0.5f - 130, y, 260, 56), "BACK", _btnBig))
+            if (Button(new Rect(w * 0.5f - 130, y, 260, 52), "BACK", _btnBig))
             {
                 Settings.Save();
                 _settingsOpen = false;
             }
         }
+
+        private static readonly string[] _gyroLabels = { "OFF", "ALWAYS", "ADS ONLY" };
 
         /// <summary>Label + value + [−][+] stepper row; changes save and
         /// apply immediately (same code path for touch and mouse).</summary>
@@ -593,6 +660,19 @@ namespace LastRing.Unity
             if (Button(new Rect(r.xMax - 172, r.y + 6, 116, r.height - 12), cur, _btn))
             {
                 val = val == 0 ? 2 : val == 2 ? 4 : 0;
+                Settings.Save();
+            }
+        }
+
+        /// <summary>Cycle row with explicit display labels (gyroscope modes).</summary>
+        private void CycleRow(Rect r, string label, ref int val, string[] labels)
+        {
+            DrawPanel(r, 0.5f);
+            GUI.Label(new Rect(r.x + 16, r.y, r.width - 280, r.height), label, _label);
+            int i = Mathf.Clamp(val, 0, labels.Length - 1);
+            if (Button(new Rect(r.xMax - 192, r.y + 6, 136, r.height - 12), labels[i], _btn))
+            {
+                val = (i + 1) % labels.Length;
                 Settings.Save();
             }
         }
@@ -1210,7 +1290,7 @@ namespace LastRing.Unity
                 new Color(1f, 0.85f, 0.35f, aiming ? 0.6f : 0.4f), dim);
 
             // Scoreboard toggle (K/D) — top of the right cluster.
-            DrawCircleButton(new Vector2(w - 74f, 148f), 30f, "K/D",
+            DrawCircleButton(HudLayout.ScorePos, 30f, "K/D",
                 new Color(0.6f, 0.7f, 0.9f, InputManager.ScoreToggle ? 0.6f : 0.35f), dim);
 
             // Contextual REVIVE button — only while a teammate needs pickup

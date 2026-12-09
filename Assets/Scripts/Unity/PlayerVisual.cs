@@ -274,6 +274,45 @@ namespace LastRing.Unity
                     GP(root, new Vector3(0f, 0.07f, 0.10f), new Vector3(0.05f, 0.03f, 0.22f),
                         accent, Quaternion.identity);
                     break;
+
+                case WeaponId.Smg: // stubby body + tall magazine
+                    GP(root, new Vector3(0f, 0f, 0.18f), new Vector3(0.075f, 0.10f, 0.40f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.005f, 0.45f), new Vector3(0.045f, 0.045f, 0.20f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.15f, 0.14f), new Vector3(0.05f, 0.22f, 0.08f),
+                        accent, Quaternion.Euler(10f, 0f, 0f));
+                    GP(root, new Vector3(0f, 0.075f, 0.12f), new Vector3(0.05f, 0.05f, 0.10f),
+                        accent, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0f, -0.12f), new Vector3(0.05f, 0.09f, 0.16f),
+                        steel, Quaternion.identity);
+                    break;
+
+                case WeaponId.Dmr: // long barrel + scope + wood stock
+                    GP(root, new Vector3(0f, 0f, 0.30f), new Vector3(0.07f, 0.10f, 0.62f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.01f, 0.78f), new Vector3(0.04f, 0.04f, 0.34f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.10f, 0.22f), new Vector3(0.055f, 0.055f, 0.20f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.12f, 0.20f), new Vector3(0.05f, 0.16f, 0.08f),
+                        accent, Quaternion.Euler(8f, 0f, 0f));
+                    GP(root, new Vector3(0f, 0f, -0.14f), new Vector3(0.07f, 0.12f, 0.24f),
+                        wood, Quaternion.identity);
+                    break;
+
+                case WeaponId.Sniper: // longest profile + big scope
+                    GP(root, new Vector3(0f, 0f, 0.36f), new Vector3(0.065f, 0.095f, 0.72f),
+                        body, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.005f, 0.92f), new Vector3(0.035f, 0.035f, 0.46f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.12f, 0.26f), new Vector3(0.06f, 0.07f, 0.30f),
+                        steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.12f, 0.24f), new Vector3(0.05f, 0.16f, 0.08f),
+                        accent, Quaternion.Euler(8f, 0f, 0f));
+                    GP(root, new Vector3(0f, 0f, -0.18f), new Vector3(0.07f, 0.13f, 0.30f),
+                        wood, Quaternion.identity);
+                    break;
             }
             return root;
         }
@@ -309,7 +348,11 @@ namespace LastRing.Unity
             _gunModel.transform.localRotation = Quaternion.Euler(0f, 15f, 0f);
 
             float tip = Weapon == WeaponId.Pistol ? 0.5f
-                : Weapon == WeaponId.Shotgun ? 0.8f : 0.95f;
+                : Weapon == WeaponId.Shotgun ? 0.8f
+                : Weapon == WeaponId.Smg ? 0.58f
+                : Weapon == WeaponId.Dmr ? 0.98f
+                : Weapon == WeaponId.Sniper ? 1.18f
+                : 0.95f;
             if (_muzzle != null)
             {
                 // Follow the canted barrel: reparent under the gun model so

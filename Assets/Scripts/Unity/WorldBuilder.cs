@@ -460,6 +460,30 @@ namespace LastRing.Unity
             go.transform.position = pos;
             go.transform.rotation = rot;
             go.transform.localScale = scale;
+
+            // Explicit collider from managed code. CreatePrimitive's implicit
+            // shape is created natively and the IL2CPP engine stripper cannot
+            // see it: the Android build shipped the whole arena with no
+            // BoxCollider/SphereCollider at all (device diag cols=28 vs 387 on
+            // desktop, phys=2, every ray missed). The map rendered, the player
+            // free-fell, the rescue dropped them at SurfaceBelow()'s 0
+            // fallback and they fell again — the below/above-ground loop.
+            // Adding the component here is a managed reference, so the type is
+            // kept in every build, and the shape set is deterministic.
+            // Reuse the implicit collider when it exists (desktop) so nothing
+            // is ever duplicated or destroyed.
+            var col = go.GetComponent<Collider>();
+            if (col == null)
+            {
+                switch (type)
+                {
+                    case PrimitiveType.Cube: col = go.AddComponent<BoxCollider>(); break;
+                    case PrimitiveType.Sphere: col = go.AddComponent<SphereCollider>(); break;
+                    default: col = go.AddComponent<CapsuleCollider>(); break;
+                }
+            }
+            if (col != null) col.enabled = true;
+
             go.GetComponent<Renderer>().sharedMaterial = Mat(color, smooth, metal);
             return go;
         }

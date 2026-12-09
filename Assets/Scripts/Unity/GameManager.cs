@@ -321,8 +321,13 @@ namespace LastRing.Unity
         private void Update()
         {
             if (Mode == AppMode.Menu) Paused = false;
+            // Escape backs out of the layout editor first, then toggles pause.
             if (Mode != AppMode.Menu && Input.GetKeyDown(KeyCode.Escape))
-                Paused = !Paused;
+            {
+                if (InputManager.HudEdit) InputManager.HudEdit = false;
+                else Paused = !Paused;
+            }
+            if (!Paused) InputManager.HudEdit = false;
             InputManager.InputSuppressed = Paused;
 
             // Deferred physics re-check (see _physRecheck): one repair attempt
@@ -364,6 +369,7 @@ namespace LastRing.Unity
                 if (choice == 1)
                 {
                     Paused = false;
+                    InputManager.HudEdit = false;
                     Sfx.Play("click", 0.6f);
                 }
                 else if (choice == 2)
@@ -374,6 +380,29 @@ namespace LastRing.Unity
                 else if (choice == 3)
                 {
                     BackToMenu();
+                }
+                else if (choice == 4)
+                {
+                    InputManager.HudEdit = true;
+                    Sfx.Play("click", 0.6f);
+                }
+            }
+
+            // HUD layout editor toolbar (InputManager hit-tests the labels).
+            if (InputManager.HudEditChoice != 0)
+            {
+                int c = InputManager.HudEditChoice;
+                InputManager.HudEditChoice = 0;
+                if (c == 1)
+                {
+                    InputManager.HudEdit = false;
+                    HudConfig.Save();
+                    Sfx.Play("click", 0.6f);
+                }
+                else if (c == 2)
+                {
+                    HudConfig.ResetAll();
+                    Sfx.Play("click", 0.6f);
                 }
             }
 
@@ -461,7 +490,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r2";
+        private const string DiagRev = "r3";
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -591,7 +620,9 @@ namespace LastRing.Unity
                     $"sa={sa.xMin:F0},{sa.yMin:F0},{sa.width:F0},{sa.height:F0} " +
                     $"sc={HudLayout.Scale:F2} g={HudLayout.W:F0}x{HudLayout.H:F0} " +
                     $"so={HudLayout.SafeOriginPx.x:F0},{HudLayout.SafeOriginPx.y:F0} " +
-                    $"touch={(InputManager.TouchMode ? 1 : 0)}");
+                    $"touch={(InputManager.TouchMode ? 1 : 0)} " +
+                    $"gyro={Settings.GyroMode} gyros={SystemInfo.supportsGyroscope} " +
+                    $"hudc={HudConfig.CustomCount}");
                 _diagW.Flush();
             }
 
@@ -1570,6 +1601,50 @@ namespace LastRing.Unity
             }
         }
 
+        /// <summary>Tracer tint per weapon class — orange for the shotgun
+        /// spread, icy blue for the sniper, warm yellow for everything else.</summary>
+        private static Color TraceColor(WeaponId w)
+        {
+            switch (w)
+            {
+                case WeaponId.Shotgun: return new Color(1f, 0.7f, 0.3f);
+                case WeaponId.Sniper: return new Color(0.65f, 0.85f, 1f);
+                case WeaponId.Dmr: return new Color(1f, 0.8f, 0.45f);
+                case WeaponId.Smg: return new Color(1f, 0.95f, 0.6f);
+                default: return new Color(1f, 0.9f, 0.5f);
+            }
+        }
+
+        /// <summary>Procedural report for a weapon (clips in Sfx.Init).</summary>
+        private static string ShotClip(WeaponId w)
+        {
+            switch (w)
+            {
+                case WeaponId.Shotgun: return "shotgun";
+                case WeaponId.Smg: return "smg";
+                case WeaponId.Dmr: return "dmr";
+                case WeaponId.Sniper: return "sniper";
+                default: return "shot";
+            }
+        }
+
+        /// <summary>Upward camera kick per shot, by weapon class.</summary>
+        private static float RecoilKick(WeaponId w)
+        {
+            switch (w)
+            {
+                case WeaponId.Shotgun: return 1.9f;
+                case WeaponId.Sniper: return 2.6f;
+                case WeaponId.Dmr: return 1.3f;
+                case WeaponId.Smg: return 0.32f;
+                case WeaponId.Pistol: return 0.85f;
+                default: return 0.5f;
+            }
+        }
+
+        private static float RecoilMax(WeaponId w) =>
+            w == WeaponId.Shotgun || w == WeaponId.Sniper ? 6f : 4.5f;
+
         private void OnRemoteFired(int shooter, float ox, float oy, float oz,
             float dx, float dy, float dz, int hitId)
         {
@@ -1591,15 +1666,14 @@ namespace LastRing.Unity
                 end = Local.transform.position + Vector3.up * 1.4f + dir * 30f;
             else end = new Vector3(ox, oy, oz) + dir * 40f;
 
-            Tracers.Spawn(new Vector3(ox, oy, oz), end,
-                w == WeaponId.Shotgun ? new Color(1f, 0.7f, 0.3f) : new Color(1f, 0.9f, 0.5f));
+            Tracers.Spawn(new Vector3(ox, oy, oz), end, TraceColor(w));
 
             Vector3 sPos = shooter == MyId && Local != null
                 ? Local.transform.position
                 : (shooterV != null ? shooterV.transform.position : new Vector3(ox, oy, oz));
             if (shooterV != null) shooterV.MuzzleFlash();
             else if (shooter == MyId && Local != null) Local.Visual?.MuzzleFlash();
-            Sfx.PlayAt(w == WeaponId.Shotgun ? "shotgun" : "shot", sPos, 0.85f);
+            Sfx.PlayAt(ShotClip(w), sPos, 0.85f);
 
             if (hitId == MyId) DamageFlash = Mathf.Max(DamageFlash, 0.35f);
         }
@@ -2597,19 +2671,17 @@ namespace LastRing.Unity
                     Local.ReloadLeft = gun.ReloadTime;
             }
 
-            Tracers.Spawn(muzzle, end,
-                def.Id == WeaponId.Shotgun ? new Color(1f, 0.7f, 0.3f) : new Color(1f, 0.9f, 0.5f));
+            Tracers.Spawn(muzzle, end, TraceColor(def.Id));
             Local.Visual?.MuzzleFlash();
-            Sfx.Play(def.Id == WeaponId.Shotgun ? "shotgun" : "shot",
+            Sfx.Play(ShotClip(def.Id),
                 Mode == AppMode.Host ? 1f : 0.9f,
                 UnityEngine.Random.Range(0.95f, 1.05f));
 
             // Recoil climb: short upward kick per shot, held while the
             // trigger stays hot so sustained fire walks up (CODM feel) and
             // eases back once you let off.
-            float kick = def.Id == WeaponId.Shotgun ? 1.9f
-                       : def.Id == WeaponId.Pistol ? 0.85f : 0.5f;
-            float kickMax = def.Id == WeaponId.Shotgun ? 6f : 4.5f;
+            float kick = RecoilKick(def.Id);
+            float kickMax = RecoilMax(def.Id);
             _recoil = Mathf.Min(_recoil + kick, kickMax);
             _recoilHold = 0.18f;
         }
