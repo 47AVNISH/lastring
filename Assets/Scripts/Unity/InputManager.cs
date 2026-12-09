@@ -22,6 +22,17 @@ namespace LastRing.Unity
         {
             Scale = Mathf.Max(0.55f, Screen.width / 1280f);
             var sa = Screen.safeArea;
+            // Guard: some DPI-scaled desktop windows report a "safe area" that
+            // is not inside the screen at all (observed here: a 1920x1080
+            // window with sa=(240,120,1920,1080)). Honouring that phantom
+            // inset shifted the whole HUD away from its own IMGUI hit boxes —
+            // drawn buttons and clicks disagreed by exactly that offset. A
+            // real notch/cutout inset is always contained in the screen, so
+            // anything outside it is discarded.
+            if (sa.width <= 0f || sa.height <= 0f
+                || sa.xMin < 0f || sa.yMin < 0f
+                || sa.xMax > Screen.width + 0.5f || sa.yMax > Screen.height + 0.5f)
+                sa = new Rect(0f, 0f, Screen.width, Screen.height);
             SafeOriginPx = new Vector2(sa.xMin, Screen.height - sa.yMax);
             W = sa.width / Scale;
             H = sa.height / Scale;
@@ -86,6 +97,13 @@ namespace LastRing.Unity
         // the moment the menu closed.
         public static Rect PauseRect => new Rect(W - 76f, 12f, 60f, 44f);
         public static Rect FppRect => new Rect(W - 152f, 12f, 68f, 44f);
+
+        // Pause-menu rows. Must match HUD.DrawPause exactly; hit-tested in
+        // InputManager so the menu stays usable even if IMGUI's canvas is
+        // offset (see HUD note on the pause button).
+        public static Rect PauseResumeRect => new Rect(W * 0.5f - 160f, H * 0.48f, 320f, 60f);
+        public static Rect PauseSettingsRect => new Rect(W * 0.5f - 160f, H * 0.48f + 76f, 320f, 60f);
+        public static Rect PauseLeaveRect => new Rect(W * 0.5f - 160f, H * 0.48f + 152f, 320f, 60f);
 
         /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
         public static bool OnButton(Vector2 gui)
@@ -156,6 +174,13 @@ namespace LastRing.Unity
         public static bool BuyMenuOpen;    // last frame: hint found a station
         public static bool AbilityQueued;  // C key / ability button press
         public static bool FppQueued;      // V key: TPP/FPP view toggle
+        public static bool PauseQueued;    // touch pause button press
+        public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave
+        // Last finger-down context, for the diag log (see GameManager.TapDiag).
+        public static Vector2 LastTapPx;
+        public static Vector2 LastTapGui;
+        public static bool LastTapButton;
+        public static float LastTapTime = -99f;
         public static bool AimHeld;        // RMB held (desktop ADS)
         public static bool AimToggle;      // ADS button toggled (touch ADS)
         public static bool ScoreHeld;      // TAB held (desktop scoreboard)
@@ -203,6 +228,9 @@ namespace LastRing.Unity
             EnterQueued = false;
             BuyQueued = -1;
             AbilityQueued = false;
+            PauseQueued = false;
+            FppQueued = false;
+            PauseChoice = 0;
             _moveTouchId = -1;
             _lookTouchId = -1;
             _synthDown = false;
@@ -248,6 +276,7 @@ namespace LastRing.Unity
                 BuyQueued = -1;
                 AbilityQueued = false;
                 FppQueued = false;
+                PauseQueued = false;
                 // Pause ate the gesture mid-touch: drop every tracked finger
                 // so the menu close can't resume a stale drag (which left the
                 // camera dead — or jumping wildly from an old position — the
@@ -255,6 +284,10 @@ namespace LastRing.Unity
                 _moveTouchId = -1;
                 _lookTouchId = -1;
                 _synthDown = false;
+                // Do NOT return: the pause menu's own rows are read here, for
+                // the same reason the pause button is (IMGUI can miss taps on
+                // a scaled canvas).
+                SamplePausedTouch();
                 return;
             }
 
@@ -305,6 +338,45 @@ namespace LastRing.Unity
             if (Sprint && Move.magnitude > 0.9f) { /* sprint while moving */ }
         }
 
+        /// <summary>Pause menu row hit-test, run while input is suppressed.
+        /// Same rule as the pause/FPP buttons: never depend on IMGUI to see a
+        /// finger, so RESUME can always be reached (a stuck pause menu is the
+        /// worst possible bug on a phone with no Escape key).</summary>
+        private static void SamplePausedTouch()
+        {
+            // Settings overlays the pause menu; those taps belong to it.
+            if (HUD.SettingsOpen) return;
+
+            Vector2 pos = default;
+            bool down = false;
+            // Any finger that just landed counts — not just touch 0 (a thumb
+            // may already be resting on the screen when the menu opens).
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                var t = Input.GetTouch(i);
+                if (t.phase == TouchPhase.Began) { pos = t.position; down = true; break; }
+            }
+            if (!down)
+            {
+                if (Input.touchCount > 0) return;   // fingers down, none new
+                if (!Input.GetMouseButtonDown(0)) return;
+                pos = Input.mousePosition;
+                down = true;
+            }
+            if (!down) return;
+
+            Vector2 gui = HudLayout.PxToGui(pos);
+            LastTapPx = pos;
+            LastTapGui = gui;
+            LastTapTime = Time.time;
+
+            bool hit = false;
+            if (HudLayout.PauseResumeRect.Contains(gui)) { PauseChoice = 1; hit = true; }
+            else if (HudLayout.PauseSettingsRect.Contains(gui)) { PauseChoice = 2; hit = true; }
+            else if (HudLayout.PauseLeaveRect.Contains(gui)) { PauseChoice = 3; hit = true; }
+            LastTapButton = hit;
+        }
+
         private static void SampleTouch()
         {
             bool fire = false;
@@ -352,6 +424,12 @@ namespace LastRing.Unity
 
                 if (t.phase == TouchPhase.Began)
                 {
+                    // Diag breadcrumb: where the finger landed in raw px and in
+                    // the HUD's canvas units, and whether that hit a button.
+                    LastTapPx = t.position;
+                    LastTapGui = gui;
+                    LastTapButton = HudLayout.OnButton(gui);
+                    LastTapTime = Time.time;
                     // Buy rows come first: a tap on the menu must never
                     // fall through into the movement stick or look drag.
                     if (BuyMenuOpen && HudLayout.TryBuyRow(gui, out int buyIdx))
@@ -384,6 +462,10 @@ namespace LastRing.Unity
                             AimToggle = !AimToggle;
                         else if ((gui - HudLayout.ScorePos).sqrMagnitude <= HudLayout.ScoreR * HudLayout.ScoreR)
                             ScoreToggle = !ScoreToggle;
+                        else if (HudLayout.PauseRect.Contains(gui))
+                            PauseQueued = true;
+                        else if (HudLayout.FppRect.Contains(gui))
+                            FppQueued = true;
                         continue;
                     }
 

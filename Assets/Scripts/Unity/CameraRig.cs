@@ -24,6 +24,10 @@ namespace LastRing.Unity
         public bool Aim;
         public float FovAim = 48f;
 
+        /// <summary>Upward camera kick (degrees) — visual only; firing reads
+        /// the camera forward, so the recoil moves the aim with the view.</summary>
+        public float Recoil;
+
         private Camera _cam;
         private float _dist;      // smoothed shoulder distance
         private float _shoulder;  // smoothed shoulder offset
@@ -41,7 +45,7 @@ namespace LastRing.Unity
         {
             if (Target == null) return;
 
-            Quaternion rot = Quaternion.Euler(Target.Pitch, Target.Yaw, 0f);
+            Quaternion rot = Quaternion.Euler(Target.Pitch - Recoil, Target.Yaw, 0f);
 
             // One FOV blend for every mode: hip → ADS → FPP.
             float targetFov = Aim ? FovAim : (Fpp ? FovFpp : Fov);

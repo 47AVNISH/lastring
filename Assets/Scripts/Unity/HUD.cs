@@ -10,6 +10,8 @@ namespace LastRing.Unity
     /// controls and the minimap.</summary>
     public sealed class HUD : MonoBehaviour
     {
+        public static HUD I;
+
         private GameManager _gm;
 
         // styles (created lazily inside OnGUI)
@@ -37,9 +39,23 @@ namespace LastRing.Unity
 
         private void Awake()
         {
+            I = this;
             _gm = GetComponent<GameManager>();
             if (_gm == null) _gm = GameManager.I;
         }
+
+        /// <summary>True while the settings overlay covers the pause menu —
+        /// the pause rows must ignore taps aimed at settings.</summary>
+        public static bool SettingsOpen => I != null && I._settingsOpen;
+
+        private void OnDestroy()
+        {
+            if (I == this) I = null;
+        }
+
+        /// <summary>Open the settings overlay (pause menu's SETTINGS row is
+        /// driven by InputManager, not IMGUI — see HUD.DrawPause).</summary>
+        public void OpenSettings() => _settingsOpen = true;
 
         /* ================= entry ================= */
 
@@ -503,14 +519,12 @@ namespace LastRing.Unity
         {
             Dim(0.6f);
             GUI.Label(new Rect(0, h * 0.30f, w, 60), "PAUSED", _title);
-            GUI.enabled = !_settingsOpen;
-            if (Button(new Rect(w * 0.5f - 160, h * 0.48f, 320, 60), "RESUME", _btnBig))
-                _gm.Paused = false;
-            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 76, 320, 60), "SETTINGS", _btn))
-                _settingsOpen = true;
-            if (Button(new Rect(w * 0.5f - 160, h * 0.48f + 152, 320, 60), "LEAVE GAME", _btn))
-                _gm.BackToMenu();
-            GUI.enabled = true;
+            // Drawn only: the rows are hit-tested in InputManager
+            // (HudLayout.PauseResumeRect etc.) so RESUME works even when
+            // IMGUI's canvas is offset from the finger.
+            GUI.Label(HudLayout.PauseResumeRect, "RESUME", _btnBig);
+            GUI.Label(HudLayout.PauseSettingsRect, "SETTINGS", _btn);
+            GUI.Label(HudLayout.PauseLeaveRect, "LEAVE GAME", _btn);
         }
 
         /* ================= settings ================= */
@@ -604,6 +618,22 @@ namespace LastRing.Unity
                 GUI.color = Color.white;
                 GUI.DrawTexture(new Rect(0, 0, w, h), _vig);
                 GUI.color = oldC;
+            }
+
+            // Damage direction: a red wedge on a ring around the reticle,
+            // rotated toward whoever hit us (fades with the 1.6 s timer).
+            if (_gm.DamageFromT > 0f)
+            {
+                float rel = Mathf.DeltaAngle(local.Yaw, _gm.DamageFromYaw);
+                var prev = GUI.matrix;
+                GUIUtility.RotateAroundPivot(rel, new Vector2(w * 0.5f, h * 0.5f));
+                float a = Mathf.Clamp01(_gm.DamageFromT / 1.6f);
+                float cx = w * 0.5f, cy = h * 0.5f;
+                DrawRect(new Rect(cx - 30f, cy - 128f, 60f, 9f),
+                    new Color(1f, 0.18f, 0.12f, 0.55f * a));
+                DrawRect(new Rect(cx - 18f, cy - 118f, 36f, 6f),
+                    new Color(1f, 0.18f, 0.12f, 0.35f * a));
+                GUI.matrix = prev;
             }
 
             // Crosshair (or the scope overlay while aiming down sights)
@@ -968,13 +998,13 @@ namespace LastRing.Unity
                 GUI.Label(new Rect(0, h * 0.34f, w, 220), _gm.BannerText, bs);
             }
 
-            // Pause button (top-right corner)
-            if (Button(new Rect(w - 76, 12, 60, 44), "II", _btn))
-                _gm.Paused = true;
-
-            // TPP/FPP view toggle — CODM-style switch, left of pause.
-            if (Button(new Rect(w - 152, 12, 68, 44), _gm.Fpp ? "TPP" : "FPP", _btn))
-                _gm.ToggleFpp();
+            // Pause + TPP/FPP buttons (top-right). Drawn only — the taps are
+            // routed through InputManager (HudLayout.PauseRect/FppRect stay
+            // hit-tested there), because an IMGUI button can never receive a
+            // phone tap while the desktop cursor lock pins the emulated mouse
+            // to the screen centre. Labels keep the exact same look.
+            GUI.Label(new Rect(w - 76, 12, 60, 44), "II", _btn);
+            GUI.Label(new Rect(w - 152, 12, 68, 44), _gm.Fpp ? "TPP" : "FPP", _btn);
         }
 
         private float ModeReloadLeft(LocalPlayer p)

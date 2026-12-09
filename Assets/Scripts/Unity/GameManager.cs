@@ -44,6 +44,16 @@ namespace LastRing.Unity
         public float DamageFlash;
         float _flashSeen;   // rising edge of DamageFlash → phone haptic
         public float Hitmarker;
+
+        /// <summary>World yaw (degrees) toward the last attacker and the time
+        /// left on the HUD's damage-direction wedge. -999 = none.</summary>
+        public float DamageFromYaw = -999f;
+        public float DamageFromT;
+
+        /// <summary>Visual recoil: degrees of upward camera kick built up by
+        /// firing, held while the trigger is hot, eased out afterwards.</summary>
+        float _recoil;
+        float _recoilHold;
         public int CountdownSec = -1;
         public readonly List<KeyValuePair<float, string>> KillFeed = new List<KeyValuePair<float, string>>();
         public string HostIp = "";
@@ -140,6 +150,27 @@ namespace LastRing.Unity
                 k.Kills++;
                 Stats[killerId] = k;
             }
+        }
+
+        /// <summary>Record who hit us and from where, so the HUD can arc a red
+        /// wedge toward the attacker (PUBGM-style damage direction). Called
+        /// from every local-damage path with a known attacker; zone ticks
+        /// pass -1 and leave the wedge alone.</summary>
+        private void MarkDamageFrom(int attackerId)
+        {
+            if (attackerId < 0 || attackerId == MyId || Local == null) return;
+            if (Remotes.TryGetValue(attackerId, out var v))
+                MarkDamageFrom(v.transform.position);
+        }
+
+        private void MarkDamageFrom(Vector3 src)
+        {
+            if (Local == null) return;
+            Vector3 me = Local.transform.position;
+            float dx = src.x - me.x, dz = src.z - me.z;
+            if (dx * dx + dz * dz < 0.04f) return;
+            DamageFromYaw = Mathf.Atan2(dx, dz) * Mathf.Rad2Deg;
+            DamageFromT = 1.6f;
         }
 
         public void SetElim(string name)
@@ -313,6 +344,39 @@ namespace LastRing.Unity
                 ToggleFpp();
             }
 
+            // Pause from the touch HUD. Routed through InputManager (never an
+            // IMGUI button): during play the desktop cursor lock pins IMGUI's
+            // emulated mouse to the screen centre, so GUI.Button could never
+            // receive a phone tap — that is why the pause/FPP buttons did
+            // nothing on Android even after the v1.7 hit-test fix.
+            if (InputManager.PauseQueued)
+            {
+                InputManager.PauseQueued = false;
+                if (Mode != AppMode.Menu && State != GameState.Finished)
+                    Paused = true;
+            }
+
+            // Pause-menu rows, hit-tested by InputManager for the same reason.
+            if (InputManager.PauseChoice != 0)
+            {
+                int choice = InputManager.PauseChoice;
+                InputManager.PauseChoice = 0;
+                if (choice == 1)
+                {
+                    Paused = false;
+                    Sfx.Play("click", 0.6f);
+                }
+                else if (choice == 2)
+                {
+                    HUD.I?.OpenSettings();
+                    Sfx.Play("click", 0.6f);
+                }
+                else if (choice == 3)
+                {
+                    BackToMenu();
+                }
+            }
+
             if (ElimTimer > 0f) ElimTimer -= dt;
 
             // Sink-report instrumentation: F4 drops the character inside the
@@ -328,7 +392,11 @@ namespace LastRing.Unity
             // (mobile taps don't use the cursor, so they were unaffected).
             // F1's touch-layout preview needs the free cursor to click the
             // on-screen buttons, so it opts out of the lock too.
-            bool locked = Mode != AppMode.Menu && !Paused && !InputManager.TouchForced
+            // Phones NEVER lock: the pause/FPP buttons (and any IMGUI
+            // remainder) must see the touch at its real pixel — a locked
+            // cursor pins the emulated mouse to the centre and killed them.
+            bool locked = !Application.isMobilePlatform
+                && Mode != AppMode.Menu && !Paused && !InputManager.TouchForced
                 && (State == GameState.Countdown || State == GameState.Playing);
             Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
             Cursor.visible = !locked;
@@ -336,6 +404,18 @@ namespace LastRing.Unity
             Tracers.Tick(dt);
             if (DamageFlash > 0f) DamageFlash -= dt * 1.6f;
             if (Hitmarker > 0f) Hitmarker -= dt;
+
+            // Recoil: hold briefly so sustained fire climbs, then ease out.
+            if (_recoilHold > 0f)
+            {
+                _recoilHold -= dt;
+                if (_recoilHold < 0f) _recoilHold = 0f;
+            }
+            else if (_recoil > 0f)
+            {
+                _recoil = Mathf.MoveTowards(_recoil, 0f, 16f * dt);
+            }
+            if (DamageFromT > 0f) DamageFromT -= dt;
             PruneKillFeed();
 
             switch (Mode)
@@ -454,15 +534,28 @@ namespace LastRing.Unity
             return false;
         }
 
+        /// <summary>Tap context for 1.5 s after any finger lands: raw screen
+        /// px and the GUI point the same tap maps to (plus whether it hit a
+        /// touch button). On a phone this proves drawn button and tap point
+        /// agree — if they disagree, taps land somewhere the eye doesn't.</summary>
+        private static string TapDiag()
+        {
+            if (Time.time - InputManager.LastTapTime > 1.5f) return "";
+            return $" tap={InputManager.LastTapPx.x:F0},{InputManager.LastTapPx.y:F0}" +
+                   $"@g{InputManager.LastTapGui.x:F0},{InputManager.LastTapGui.y:F0}" +
+                   $" b={(InputManager.LastTapButton ? 1 : 0)} ";
+        }
+
         private void DiagTick(float dt)
         {
-            if (_diagDead || Local == null) return;
-            _diagAcc += dt;
-            if (_diagAcc < 0.1f) return;
-            _diagAcc = 0f;
-            try
+            if (_diagDead) return;
+
+            // Open and fingerprint even before a match exists: the screen /
+            // safe-area geometry must be readable from the log without
+            // starting a game (it is the HUD-vs-tap mapping).
+            if (_diagW == null)
             {
-                if (_diagW == null)
+                try
                 {
                     // Android's dataPath sits inside the read-only APK dir;
                     // persistentDataPath is the writable app storage.
@@ -471,18 +564,43 @@ namespace LastRing.Unity
                         : Path.Combine(Application.dataPath, "..");
                     _diagW = File.CreateText(Path.Combine(dir, "lastring_diag.log"));
                 }
-                if (!_diagHeader)
+                catch (Exception)
                 {
-                    // One-shot build fingerprint: collider count, whether the
-                    // auto-sync setting is actually ON at runtime, the startup
-                    // probe verdict (0 ok / 1 healed / 2 empty) and any Build
-                    // exception — the four facts that decide the device case.
-                    _diagHeader = true;
-                    _diagW.WriteLine(
-                        $"# rev={DiagRev} v{Application.version} cols={ColliderCount} " +
-                        $"phys={PhysState} " +
-                        $"err={(string.IsNullOrEmpty(BuildErr) ? "none" : BuildErr)}");
+                    _diagDead = true;
+                    _diagW = null;
+                    return;
                 }
+            }
+            if (!_diagHeader)
+            {
+                // One-shot build fingerprint: collider count, whether the
+                // auto-sync setting is actually ON at runtime, the startup
+                // probe verdict (0 ok / 1 healed / 2 empty) and any Build
+                // exception — the four facts that decide the device case.
+                _diagHeader = true;
+                var sa = Screen.safeArea;
+                _diagW.WriteLine(
+                    $"# rev={DiagRev} v{Application.version} cols={ColliderCount} " +
+                    $"phys={PhysState} " +
+                    $"err={(string.IsNullOrEmpty(BuildErr) ? "none" : BuildErr)}");
+                // Screen/safe-area/scale, once: if the HUD's canvas does not
+                // map 1:1 onto Screen.width/height here, drawn buttons and
+                // taps disagree — the exact failure the playtest reported.
+                _diagW.WriteLine(
+                    $"# scr={Screen.width}x{Screen.height} " +
+                    $"sa={sa.xMin:F0},{sa.yMin:F0},{sa.width:F0},{sa.height:F0} " +
+                    $"sc={HudLayout.Scale:F2} g={HudLayout.W:F0}x{HudLayout.H:F0} " +
+                    $"so={HudLayout.SafeOriginPx.x:F0},{HudLayout.SafeOriginPx.y:F0} " +
+                    $"touch={(InputManager.TouchMode ? 1 : 0)}");
+                _diagW.Flush();
+            }
+
+            if (Local == null) return;
+            _diagAcc += dt;
+            if (_diagAcc < 0.1f) return;
+            _diagAcc = 0f;
+            try
+            {
                 var t = Local.transform.position;
                 bool far = FarRay(t, out float fh);
                 // Same control ray with the layer mask and trigger filter
@@ -497,6 +615,8 @@ namespace LastRing.Unity
                     $"pr={Local.ProbeState} hy={Local.ProbeHitY:F2} " +
                     $"far={(far ? 1 : 0)} fh={fh:F2} raw={(raw ? 1 : 0)} " +
                     $"en={(Local.Ctrl != null && Local.Ctrl.enabled ? 1 : 0)} " +
+                    $"pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)} " +
+                    TapDiag() +
                     $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
             }
@@ -534,6 +654,7 @@ namespace LastRing.Unity
                        $" sg={(Local.SweepGrounded ? 1 : 0)} pr={Local.ProbeState}" +
                        $" hy={Local.ProbeHitY:F2} far={(far ? 1 : 0)} fh={fh:F2}" +
                        $" driving={(Local.Driving ? 1 : 0)} alive={(Local.Alive ? 1 : 0)}" +
+                       $" pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)}" +
                        $" mode={Mode} state={State}";
                 GUI.Label(new Rect(200, 8, 1500, 26), line);
 
@@ -1090,6 +1211,7 @@ namespace LastRing.Unity
                         Local.Hp = hpLeft;
                         Local.Visual.Hp = hpLeft;
                         DamageFlash = 1f;
+                        MarkDamageFrom(attacker);
                         Sfx.Play("hurt", 0.9f);
                     }
                     else if (Remotes.TryGetValue(victim, out var v))
@@ -1243,6 +1365,7 @@ namespace LastRing.Unity
                         }
                         Banner("YOU ARE DOWN", 2f);
                         DamageFlash = 1f;
+                        MarkDamageFrom(attacker);
                         Sfx.Play("hurt", 1f);
                     }
                     else if (Remotes.TryGetValue(victim, out var v))
@@ -1546,6 +1669,8 @@ namespace LastRing.Unity
                 if (victim.Id == MyId)
                 {
                     DamageFlash = 1f;
+                    if (attacker != null)
+                        MarkDamageFrom(new Vector3(attacker.X, attacker.Y, attacker.Z));
                     Sfx.Play("hurt", 0.9f);
                 }
                 else if (Remotes.TryGetValue(victim.Id, out var v)) v.FlashDamage();
@@ -1603,6 +1728,8 @@ namespace LastRing.Unity
                 {
                     Banner("YOU ARE DOWN", 2f);
                     DamageFlash = 1f;
+                    if (attacker != null)
+                        MarkDamageFrom(new Vector3(attacker.X, attacker.Y, attacker.Z));
                     Sfx.Play("hurt", 1f);
                 }
                 else
@@ -1874,6 +2001,7 @@ namespace LastRing.Unity
                               && State == GameState.Playing;
                 Local.Aiming = canAim && InputManager.AimActive;
                 _rig.Aim = Local.Aiming;
+                _rig.Recoil = Local.Aiming ? _recoil * 0.7f : _recoil;
                 SyncViewState();
             }
 
@@ -2475,6 +2603,15 @@ namespace LastRing.Unity
             Sfx.Play(def.Id == WeaponId.Shotgun ? "shotgun" : "shot",
                 Mode == AppMode.Host ? 1f : 0.9f,
                 UnityEngine.Random.Range(0.95f, 1.05f));
+
+            // Recoil climb: short upward kick per shot, held while the
+            // trigger stays hot so sustained fire walks up (CODM feel) and
+            // eases back once you let off.
+            float kick = def.Id == WeaponId.Shotgun ? 1.9f
+                       : def.Id == WeaponId.Pistol ? 0.85f : 0.5f;
+            float kickMax = def.Id == WeaponId.Shotgun ? 6f : 4.5f;
+            _recoil = Mathf.Min(_recoil + kick, kickMax);
+            _recoilHold = 0.18f;
         }
 
         /* ================================================================

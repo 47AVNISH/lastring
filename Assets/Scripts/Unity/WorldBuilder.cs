@@ -378,6 +378,13 @@ namespace LastRing.Unity
                     ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
                     Quaternion.identity, 0.3f);
             }
+
+            // Static batching: hundreds of procedural primitives collapse into
+            // one combined mesh per material, turning ~700 draw calls into a
+            // few dozen — the single biggest phone-FPS win. Colliders,
+            // transforms and the minimap footprint data are untouched, so
+            // movement, bullets and the HUD behave exactly the same.
+            StaticBatchingUtility.Combine(_root.gameObject);
         }
 
         /// <summary>Seamless mottled-grass texture generated from the map seed
@@ -471,6 +478,12 @@ namespace LastRing.Unity
                 col.enabled = false;         // leaves the physics world at once
                 Object.Destroy(col);
             }
+            // Flat/oversized visual pieces must not cast shadows: road strips
+            // produce acne at 2 cm, and cloud slabs would drop giant static
+            // blobs across the arena.
+            var rend = go.GetComponent<Renderer>();
+            if (rend != null)
+                rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             return go;
         }
 
