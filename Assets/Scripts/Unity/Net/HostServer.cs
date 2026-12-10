@@ -243,7 +243,8 @@ namespace LastRing.Unity.Net
 
                 var roster = new List<(int, string, Team, bool)>();
                 foreach (var q in Sim.Players) roster.Add((q.Id, q.Name, q.Team, q.Ready));
-                c.Conn.Send(Proto.Welcome(id, team, Sim.Seed, Sim.State, roster));
+                c.Conn.Send(Proto.Welcome(id, team, Sim.Seed, Sim.State,
+                    Sim.Mode, Sim.MapId, roster));
 
                 Broadcast(Proto.PlayerJoined(id, ps.Name, team));
                 OnPlayerJoined?.Invoke(id, ps.Name, team);

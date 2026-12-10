@@ -31,7 +31,8 @@ namespace LastRing.Unity
         private void Update()
         {
             var sim = GameManager.I?.Sim;
-            if (sim == null || sim.Zone == null || GameManager.I.State == GameState.Lobby)
+            if (sim == null || sim.Zone == null || sim.Mode == MatchMode.Tdm
+                || GameManager.I.State == GameState.Lobby)
             {
                 if (_wall.activeSelf) _wall.SetActive(false);
                 return;

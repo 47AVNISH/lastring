@@ -78,13 +78,14 @@ namespace LastRing.Unity
                 return;
             }
 
-            // Shoulder camera; ADS eases in close and slightly off-centre so
-            // the player's own head never fills the zoom (it stays left of
-            // the reticle, like CODM's over-the-shoulder aim).
+            // Shoulder camera; ADS eases in close and nearly centred so the
+            // zoom reads as aiming down the optic (the HUD reticle + the
+            // raised gun complete the sight picture). A touch of shoulder
+            // offset remains so the player's own head never fills the lens.
             float blend = 1f - Mathf.Exp(-14f * Time.deltaTime);
-            _dist = Mathf.Lerp(_dist, Aim ? 2.5f : Distance, blend);
-            _shoulder = Mathf.Lerp(_shoulder, Aim ? 0.62f : Shoulder, blend);
-            _pivotH = Mathf.Lerp(_pivotH, Aim ? Height + 0.12f : Height, blend);
+            _dist = Mathf.Lerp(_dist, Aim ? 2.2f : Distance, blend);
+            _shoulder = Mathf.Lerp(_shoulder, Aim ? 0.26f : Shoulder, blend);
+            _pivotH = Mathf.Lerp(_pivotH, Aim ? Height + 0.10f : Height, blend);
 
             Vector3 pivot = Target.transform.position + Vector3.up * _pivotH
                           + (rot * Vector3.right) * _shoulder;

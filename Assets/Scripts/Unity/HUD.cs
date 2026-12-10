@@ -15,7 +15,7 @@ namespace LastRing.Unity
         private GameManager _gm;
 
         // styles (created lazily inside OnGUI)
-        private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _center;
+        private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _btnMode, _btnKit, _center;
         private Texture2D _white, _circle, _vig;
         private Texture2D _btnBg, _btnBgHover, _btnBgActive;
 
@@ -137,7 +137,7 @@ namespace LastRing.Unity
             Dim(0.55f);
 
             float cx = w * 0.5f;
-            float bw = 380f, bh = 58f;
+            float bw = 380f;
 
             GUI.Label(new Rect(0, h * 0.10f, w, 90), Rules.GameName, _title);
             // Amber accent bar under the title (CODM-style underscore).
@@ -151,62 +151,93 @@ namespace LastRing.Unity
                         ? BadLabel() : _center);
 
             // Framed glass panel behind the form — sized to the content so
-            // the settings button and room list stay inside the frame.
+            // the room list stays inside the frame.
             var rooms = Discovery.RecentRooms();
+            if (rooms.Count > 2) rooms = rooms.GetRange(0, 2);
             float formTop = h * 0.30f;
-            float roomsBottom = formTop + 70f + (bh + 8f) * 3f + 14f + 28f
-                              + (rooms.Count > 0 ? (bh + 8f) * rooms.Count + 8f : 0f)
-                              + 50f;
+            float yName = formTop;
+            float yMode = yName + 60f;
+            float yMap = yMode + 54f;
+            float yGo = yMap + 46f;
+            float yKit = yGo + 62f;
+            float yRooms = yKit + 56f;
+            float roomsBlock = rooms.Count > 0 ? 24f + rooms.Count * 58f : 24f;
+            float formBottom = yRooms + roomsBlock + 52f;
             DrawPanel(new Rect(cx - bw * 0.5f - 24, formTop - 54,
-                bw + 48, roomsBottom - (formTop - 54)), 0.55f);
+                bw + 48, formBottom - (formTop - 54)), 0.55f);
 
             // While settings or the locker is open the menu beneath is
             // display-only.
             GUI.enabled = !_settingsOpen && !_lockerOpen;
 
-            // Name
-            GUI.Label(new Rect(cx - bw * 0.5f, h * 0.30f, 110, bh), "NAME", _label);
-            _gm.PlayerName = GUI.TextField(new Rect(cx - bw * 0.5f + 115, h * 0.30f + 6, bw - 115, 42),
-                _gm.PlayerName ?? "", 16);
+            // Name row: full width — the field needs the room on phones.
+            GUI.Label(new Rect(cx - bw * 0.5f, yName, 74, 58), "NAME", _label);
+            _gm.PlayerName = GUI.TextField(new Rect(cx - bw * 0.5f + 78, yName + 6,
+                bw - 78f, 42), _gm.PlayerName ?? "", 16);
 
-            // Host
-            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70, bw, bh), "HOST GAME", _btnBig))
+            // Mode select (ruleset). Highlighted with an amber underline.
+            float mw = (bw - 8f) * 0.5f;
+            var brRect = new Rect(cx - bw * 0.5f, yMode, mw, 46f);
+            var tdmRect = new Rect(cx + 4f, yMode, mw, 46f);
+            if (Button(brRect, "BATTLE ROYALE", _btnMode)) _gm.ModeSel = MatchMode.Royale;
+            if (Button(tdmRect, "TEAM DEATHMATCH", _btnMode)) _gm.ModeSel = MatchMode.Tdm;
+            if (_gm.ModeSel == MatchMode.Royale)
+                DrawRect(new Rect(brRect.x + 4, brRect.yMax - 3, brRect.width - 8, 3), Accent);
+            else
+                DrawRect(new Rect(tdmRect.x + 4, tdmRect.yMax - 3, tdmRect.width - 8, 3), Accent);
+
+            // Map selector.
+            float arrowW = 52f;
+            if (Button(new Rect(cx - bw * 0.5f, yMap, arrowW, 42f), "<", _btn))
+            {
+                _gm.MapSel = WorldBuilder.Cycle(_gm.MapSel, -1);
+                _gm.SelectMap(_gm.MapSel);
+            }
+            if (Button(new Rect(cx + bw * 0.5f - arrowW, yMap, arrowW, 42f), ">", _btn))
+            {
+                _gm.MapSel = WorldBuilder.Cycle(_gm.MapSel, 1);
+                _gm.SelectMap(_gm.MapSel);
+            }
+            var mapStyle = new GUIStyle(_center);
+            mapStyle.fontSize = 22;
+            mapStyle.normal.textColor = new Color(1f, 0.85f, 0.45f);
+            GUI.Label(new Rect(cx - bw * 0.5f + arrowW + 4f, yMap,
+                bw - arrowW * 2f - 8f, 42f),
+                "MAP  ·  " + WorldBuilder.Name(_gm.MapSel), mapStyle);
+
+            // Launch row: host the selected ruleset / sandbox alone.
+            if (Button(new Rect(cx - bw * 0.5f, yGo, bw * 0.60f - 4f, 58f),
+                "HOST MATCH", _btnBig))
                 _gm.HostGame();
-
-            // Solo practice (no rivals, match never ends)
-            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + bh + 8f, bw, bh),
-                "SOLO PRACTICE", _btnBig))
+            if (Button(new Rect(cx - bw * 0.5f + bw * 0.60f + 4f, yGo,
+                bw * 0.40f - 4f, 58f), "SOLO", _btn))
                 _gm.HostGame(solo: true);
 
-            // Settings + Locker share the third row (half width each) so a
-            // 16:9 phone canvas still fits the room list underneath.
-            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + (bh + 8f) * 2f,
-                    bw * 0.5f - 4f, bh), "SETTINGS", _btnBig))
+            // Settings + Locker share their own row (half width each).
+            if (Button(new Rect(cx - bw * 0.5f, yKit, mw, 48f), "SETTINGS", _btnKit))
                 _settingsOpen = true;
-
-            if (Button(new Rect(cx + 4f, h * 0.30f + 70f + (bh + 8f) * 2f,
-                    bw * 0.5f - 4f, bh), "LOCKER", _btnBig))
+            if (Button(new Rect(cx + 4f, yKit, mw, 48f), "LOCKER", _btnKit))
                 _lockerOpen = true;
 
-            // Discovered rooms (fetched above for the panel sizing).
-            float ry = h * 0.30f + 70f + (bh + 8f) * 3f + 14f;
+            // Discovered rooms.
+            float ry = yRooms;
             if (rooms.Count > 0)
             {
-                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 26), "GAMES ON THIS WIFI", _small);
-                ry += 28f;
+                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 24), "GAMES ON THIS WIFI", _small);
+                ry += 26f;
                 foreach (var room in rooms)
                 {
                     string text = $"{room.HostName}   {room.Address}   ({room.Players}/{room.MaxPlayers})";
-                    if (Button(new Rect(cx - bw * 0.5f, ry, bw, bh), text, _btn))
+                    if (Button(new Rect(cx - bw * 0.5f, ry, bw, 52f), text, _btn))
                         _gm.JoinGame(room.Address);
-                    ry += bh + 8f;
+                    ry += 58f;
                 }
             }
             else
             {
-                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 26),
+                GUI.Label(new Rect(cx - bw * 0.5f, ry, bw, 24),
                     "No games found yet — or join by IP:", _small);
-                ry += 28f;
+                ry += 26f;
             }
 
             // Manual join
@@ -220,10 +251,12 @@ namespace LastRing.Unity
 
             GUI.enabled = true;
 
-            GUI.Label(new Rect(0, h - 64f, w, 26),
-                "All players must be on the same WiFi. No internet needed.", _center);
-            GUI.Label(new Rect(0, h - 36f, w, 26),
-                "Move: WASD / left stick     Look: mouse / right side drag     G: grenade · H: medkit", _small);
+            string rules = _gm.ModeSel == MatchMode.Tdm
+                ? "TEAM DEATHMATCH · FIRST TO 40 · NO ZONE"
+                : "BATTLE ROYALE · SHRINKING ZONE · LAST TEAM STANDING";
+            GUI.Label(new Rect(0, h - 60f, w, 24), rules, _center);
+            GUI.Label(new Rect(0, h - 34f, w, 24),
+                "Same WiFi only · WASD + mouse or touch · V: first person", _small);
         }
 
         /* ================= connecting / lobbies ================= */
@@ -390,6 +423,11 @@ namespace LastRing.Unity
 
             GUI.Label(new Rect(0, h * 0.08f, w, 54),
                 "HOSTING — players join via " + _gm.HostIp, _h1);
+            var mi = new GUIStyle(_center);
+            mi.fontSize = 22;
+            mi.normal.textColor = new Color(1f, 0.85f, 0.45f);
+            GUI.Label(new Rect(0, h * 0.08f + 58, w, 26),
+                ModeLine(), mi);
 
             DrawRoster(cx - bw * 0.5f, h * 0.20f, bw);
             DrawClassPicker(cx - bw * 0.5f, h * 0.47f, bw);
@@ -413,12 +451,24 @@ namespace LastRing.Unity
 
             GUI.Label(new Rect(0, h * 0.12f, w, 54),
                 _gm.State == GameState.Lobby ? "WAITING FOR HOST..." : "", _h1);
+            var mi = new GUIStyle(_center);
+            mi.fontSize = 22;
+            mi.normal.textColor = new Color(1f, 0.85f, 0.45f);
+            GUI.Label(new Rect(0, h * 0.12f + 58, w, 26),
+                ModeLine(), mi);
             DrawRoster(cx - bw * 0.5f, h * 0.24f, bw);
             DrawClassPicker(cx - bw * 0.5f, h * 0.50f, bw);
 
             if (Button(new Rect(cx - 110, h * 0.70f, 220, 52), "LEAVE", _btn))
                 _gm.BackToMenu();
         }
+
+        /// <summary>Ruleset line shown in both lobbies: what the host picked.</summary>
+        private string ModeLine() =>
+            (_gm.ModeSel == MatchMode.Tdm
+                ? "TEAM DEATHMATCH · FIRST TO " + Rules.TdmKillsToWin
+                : "BATTLE ROYALE · SHRINKING ZONE")
+            + "  ·  " + WorldBuilder.Name(_gm.MapSel);
 
         private void DrawRoster(float x, float y, float width)
         {
@@ -667,8 +717,8 @@ namespace LastRing.Unity
 
             float x = w * 0.5f - 270f, y = h * 0.16f;
             const float rowW = 540f, gap = 6f;
-            const int rows = 8;
-            // Fit all eight rows (plus BACK) on a 16:9 phone canvas too.
+            const int rows = 9;
+            // Fit all nine rows (plus BACK) on a 16:9 phone canvas too.
             float rowH = Mathf.Clamp((h * 0.72f - gap * (rows - 1)) / rows, 34f, 46f);
 
             StepRow(new Rect(x, y, rowW, rowH), "TOUCH SENSITIVITY",
@@ -679,6 +729,8 @@ namespace LastRing.Unity
             y += rowH + gap;
             StepRow(new Rect(x, y, rowW, rowH), "GYRO SENSITIVITY",
                 ref Settings.GyroSens, 0.2f, 3.0f, 0.1f, "0.0");
+            y += rowH + gap;
+            ToggleRow(new Rect(x, y, rowW, rowH), "GYRO INVERT", ref Settings.GyroInvert);
             y += rowH + gap;
             StepRow(new Rect(x, y, rowW, rowH), "MOUSE SENSITIVITY",
                 ref Settings.SensMouse, 0.05f, 0.60f, 0.05f, "0.00");
@@ -895,45 +947,22 @@ namespace LastRing.Unity
 
                 if (local.Aiming)
                 {
-                    // Only the sniper gets a true scope (CODM-style full
-                    // screen lens). Rifles/SMGs/DMRs keep an over-the-
-                    // shoulder zoom with a tight crosshair — the old build
-                    // drew the black square scope for EVERY gun, which
-                    // covered half the screen and framed the player's own
-                    // helmet in the lens.
-                    bool scoped = local.DisplayWeapon == WeaponId.Sniper;
-                    if (scoped && _scope != null)
+                    // Per-weapon optic overlay, drawn for TPP and FPP alike:
+                    // sniper → full lens, DMR → ACOG chevron, everything
+                    // else → a red-dot ring. The 3D optic on the gun model
+                    // sits at the same screen point (FPP centres on the
+                    // sight marker), so overlay and model read together.
+                    switch (local.DisplayWeapon)
                     {
-                        float s = Mathf.Min(w, h) * 0.86f;
-                        var black = new Color(0f, 0f, 0f, 0.985f);
-                        // Fill everything outside the lens square, then let
-                        // the scope texture's own surround round it off.
-                        DrawRect(new Rect(0, 0, w, cy - s * 0.5f), black);
-                        DrawRect(new Rect(0, cy + s * 0.5f, w, h - (cy + s * 0.5f)), black);
-                        DrawRect(new Rect(0, cy - s * 0.5f, cx - s * 0.5f, s), black);
-                        DrawRect(new Rect(cx + s * 0.5f, cy - s * 0.5f,
-                            w - (cx + s * 0.5f), s), black);
-
-                        var old = GUI.color;
-                        GUI.color = Color.white;
-                        GUI.DrawTexture(new Rect(cx - s * 0.5f, cy - s * 0.5f, s, s), _scope);
-                        GUI.color = old;
-
-                        // Range ticks down the lens centre.
-                        var tick = new Color(1f, 1f, 1f, 0.55f);
-                        for (int i = 1; i <= 3; i++)
-                            DrawRect(new Rect(cx - 9f, cy + 26f + i * 20f, 18f, 2f), tick);
-                    }
-                    else
-                    {
-                        // ADS crosshair: short arms + centre dot, tighter
-                        // than hipfire so the zoom reads as precision.
-                        var c = new Color(1f, 1f, 1f, 0.92f);
-                        DrawRect(new Rect(cx - 1f, cy - 9f, 2f, 6f), c);
-                        DrawRect(new Rect(cx - 1f, cy + 3f, 2f, 6f), c);
-                        DrawRect(new Rect(cx - 9f, cy - 1f, 6f, 2f), c);
-                        DrawRect(new Rect(cx + 3f, cy - 1f, 6f, 2f), c);
-                        DrawRect(new Rect(cx - 2f, cy - 2f, 4f, 4f), c);
+                        case WeaponId.Sniper:
+                            DrawScopeLens(w, h, cx, cy);
+                            break;
+                        case WeaponId.Dmr:
+                            DrawAcog(cx, cy);
+                            break;
+                        default:
+                            DrawRedDot(cx, cy);
+                            break;
                     }
                 }
                 else
@@ -1092,7 +1121,21 @@ namespace LastRing.Unity
             al.normal.textColor = new Color(0.45f, 0.7f, 1f);
             var bl = new GUIStyle(al); bl.alignment = TextAnchor.MiddleRight;
             bl.normal.textColor = new Color(1f, 0.55f, 0.5f);
-            if (_gm.Sim != null && _gm.Sim.Solo)
+            if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm)
+            {
+                int sa = _gm.Sim.Score(Team.Alpha), sb = _gm.Sim.Score(Team.Bravo);
+                GUI.Label(new Rect(topRect.x + 12, topRect.y, 150, 44),
+                    $"ALPHA  {sa}", al);
+                GUI.Label(new Rect(topRect.x + topRect.width - 162, topRect.y, 150, 44),
+                    $"{sb}  BRAVO", bl);
+                var mr = new GUIStyle(al);
+                mr.alignment = TextAnchor.MiddleCenter;
+                mr.normal.textColor = Color.white;
+                int tsd = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
+                GUI.Label(new Rect(topRect.x + 150, topRect.y, 80, 44),
+                    $"{tsd / 60}:{tsd % 60:00}", mr);
+            }
+            else if (_gm.Sim != null && _gm.Sim.Solo)
             {
                 var sl = new GUIStyle(al);
                 sl.normal.textColor = new Color(1f, 0.85f, 0.4f);
@@ -1108,12 +1151,16 @@ namespace LastRing.Unity
             ml.normal.textColor = Color.white;
             int secs = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
             // Solo: the mode label owns the left two-thirds — park the timer
-            // at the right end so they don't collide.
-            float timerX = _gm.Sim != null && _gm.Sim.Solo
+            // at the right end so they don't collide. Team deathmatch already
+            // drew its own timer between the two scores.
+            bool tdm = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
+            float timerX = tdm ? topRect.x + 150
+                : _gm.Sim != null && _gm.Sim.Solo
                 ? topRect.x + topRect.width - 92
                 : topRect.x + 150;
-            GUI.Label(new Rect(timerX, topRect.y, 80, 44),
-                $"{secs / 60}:{secs % 60:00}", ml);
+            if (!tdm)
+                GUI.Label(new Rect(timerX, topRect.y, 80, 44),
+                    $"{secs / 60}:{secs % 60:00}", ml);
 
             // Zone status (top-right, under the pause button area)
             DrawZoneStatus(w);
@@ -1339,9 +1386,110 @@ namespace LastRing.Unity
             }
         }
 
+        /* ================= optic overlays ================= */
+
+        /// <summary>Red-dot sight: glowing centre dot inside a thin ring with
+        /// a dark outline, so it reads on any background.</summary>
+        private void DrawRedDot(float cx, float cy)
+        {
+            var glow = new Color(1f, 0.2f, 0.12f, 0.22f);
+            var red = new Color(1f, 0.22f, 0.14f, 0.95f);
+            var dark = new Color(0f, 0f, 0f, 0.55f);
+            // glow halo → dark ring → red ring → dot
+            DrawRingD(cx, cy, 15f, 3.4f, glow);
+            DrawRingD(cx, cy, 13f, 2.6f, dark);
+            DrawRingD(cx, cy, 12f, 1.8f, red);
+            DrawRect(new Rect(cx - 2.5f, cy - 2.5f, 5f, 5f), red);
+        }
+
+        /// <summary>ACOG-style reticle: dark ring, amber chevron with a tail
+        /// and two range posts under it.</summary>
+        private void DrawAcog(float cx, float cy)
+        {
+            var amber = new Color(1f, 0.62f, 0.10f, 0.95f);
+            var dark = new Color(0f, 0f, 0f, 0.5f);
+            DrawRingD(cx, cy, 46f, 2.4f, dark);
+            DrawRingD(cx, cy, 44f, 1.4f, new Color(1f, 1f, 1f, 0.25f));
+            // Chevron: two diagonal strokes meeting at centre, plus tail.
+            var prev = GUI.matrix;
+            foreach (float s in new[] { -1f, 1f })
+            {
+                GUI.matrix = Matrix4x4.TRS(new Vector3(cx, cy, 0f),
+                    Quaternion.Euler(0f, 0f, s * 45f), Vector3.one);
+                DrawRect(new Rect(-1.5f, -26f, 3f, 27f), amber);
+            }
+            GUI.matrix = prev;
+            DrawRect(new Rect(cx - 1.5f, cy + 2f, 3f, 12f), amber);
+            // Range posts.
+            DrawRect(new Rect(cx - 30f, cy + 26f, 2f, 7f), amber);
+            DrawRect(new Rect(cx + 28f, cy + 26f, 2f, 7f), amber);
+        }
+
+        /// <summary>Full sniper lens: black surround, round lens with the
+        /// shared scope texture, mil-dot cross and range ticks.</summary>
+        private void DrawScopeLens(float w, float h, float cx, float cy)
+        {
+            if (_scope == null) return;
+            float s = Mathf.Min(w, h) * 0.92f;
+            var black = new Color(0f, 0f, 0f, 0.99f);
+            // Fill everything outside the lens square, then let the scope
+            // texture's own surround round it off.
+            DrawRect(new Rect(0, 0, w, cy - s * 0.5f), black);
+            DrawRect(new Rect(0, cy + s * 0.5f, w, h - (cy + s * 0.5f)), black);
+            DrawRect(new Rect(0, cy - s * 0.5f, cx - s * 0.5f, s), black);
+            DrawRect(new Rect(cx + s * 0.5f, cy - s * 0.5f, w - (cx + s * 0.5f), s), black);
+
+            var old = GUI.color;
+            GUI.color = Color.white;
+            GUI.DrawTexture(new Rect(cx - s * 0.5f, cy - s * 0.5f, s, s), _scope);
+            GUI.color = old;
+
+            // Mil dots along both axes (outer dots dimmer).
+            var dot = new Color(1f, 1f, 1f, 0.85f);
+            for (int i = 1; i <= 4; i++)
+            {
+                float d = 22f + i * 22f;
+                var c = new Color(1f, 1f, 1f, 0.9f - i * 0.14f);
+                DrawRect(new Rect(cx - 2f, cy - d - 2f, 4f, 4f), c);
+                DrawRect(new Rect(cx - 2f, cy + d - 2f, 4f, 4f), c);
+                DrawRect(new Rect(cx - d - 2f, cy - 2f, 4f, 4f), c);
+                DrawRect(new Rect(cx + d - 2f, cy - 2f, 4f, 4f), c);
+            }
+            // Range ticks below centre + thin lens rim.
+            var tick = new Color(1f, 1f, 1f, 0.55f);
+            for (int i = 1; i <= 3; i++)
+                DrawRect(new Rect(cx - 9f, cy + 26f + i * 20f, 18f, 2f), tick);
+            DrawRingD(cx, cy, s * 0.405f, 2f, new Color(0.75f, 0.82f, 0.9f, 0.5f));
+        }
+
+        /// <summary>Ring via quarter-rect strip: 36 short segments — matches
+        /// DrawRing's approach but with configurable thickness.</summary>
+        private void DrawRingD(float cx, float cy, float r, float th, Color col)
+        {
+            const int seg = 36;
+            for (int i = 0; i < seg; i++)
+            {
+                float a = i * Mathf.PI * 2f / seg;
+                DrawRect(new Rect(
+                    cx + Mathf.Cos(a) * r - th * 0.5f,
+                    cy + Mathf.Sin(a) * r - th * 0.5f,
+                    th, th), col);
+            }
+        }
+
         private void DrawZoneStatus(float w)
         {
             var z = _gm.Sim?.Zone;
+            if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm)
+            {
+                var ts = new GUIStyle(_label);
+                ts.fontSize = 22;
+                ts.alignment = TextAnchor.MiddleRight;
+                ts.normal.textColor = new Color(1f, 0.85f, 0.45f, 0.9f);
+                GUI.Label(new Rect(w - 420, 64, 400, 30),
+                    $"TEAM DEATHMATCH · FIRST TO {Rules.TdmKillsToWin}", ts);
+                return;
+            }
             if (z == null || _gm.State != GameState.Playing) return;
 
             string text;
@@ -1646,10 +1794,12 @@ namespace LastRing.Unity
             var z = _gm.Sim?.Zone;
             float half = Rules.MapHalfSize + 4f;
 
-            // Zone: fill outside with translucent red, ring in white.
-            if (z != null && _gm.State != GameState.Playing)
+            // Zone: fill outside with translucent red, ring in white. TDM has
+            // no zone, so the minimap stays clean.
+            bool showZone = _gm.Sim == null || _gm.Sim.Mode != MatchMode.Tdm;
+            if (z != null && showZone && _gm.State != GameState.Playing)
             { /* lobby: no zone */ }
-            if (z != null && (_gm.State == GameState.Playing || _gm.State == GameState.Countdown))
+            if (z != null && showZone && (_gm.State == GameState.Playing || _gm.State == GameState.Countdown))
             {
                 float zcx = WorldToMap(z.CenterX, half);
                 float zcz = WorldToMap(z.CenterZ, half);
@@ -1894,10 +2044,12 @@ namespace LastRing.Unity
             _center = new GUIStyle(_small);
 
             _btn = new GUIStyle(GUI.skin.button) { fontSize = 24, fontStyle = FontStyle.Bold };
-            _btnBig = new GUIStyle(GUI.skin.button) { fontSize = 30, fontStyle = FontStyle.Bold };
+            _btnBig = new GUIStyle(GUI.skin.button) { fontSize = 26, fontStyle = FontStyle.Bold };
+            _btnMode = new GUIStyle(GUI.skin.button) { fontSize = 15, fontStyle = FontStyle.Bold };
+            _btnKit = new GUIStyle(GUI.skin.button) { fontSize = 20, fontStyle = FontStyle.Bold };
 
             // Dark glass buttons instead of the stock light-grey skin ones.
-            foreach (var s in new[] { _btn, _btnBig })
+            foreach (var s in new[] { _btn, _btnBig, _btnMode, _btnKit })
             {
                 s.normal.background = _btnBg;
                 s.normal.textColor = Color.white;

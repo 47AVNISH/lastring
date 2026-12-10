@@ -48,6 +48,8 @@ namespace LastRing.Tests
             Run("MatchSim pickups", TestPickups);
             Run("MatchSim full 4v4 match to completion", TestFullMatch);
             Run("MatchSim solo practice never auto-ends", TestSoloPractice);
+            Run("TDM: kills score, respawn, score limit wins", TestTdmScoreRespawn);
+            Run("TDM: static zone, no vehicles, side spawns", TestTdmArena);
 
             Run("Loot rarity + attachments", TestLootRarityAttachments);
             Run("Armor absorbs, helmet blunts headshots", TestArmorHelmetDamage);
@@ -187,15 +189,19 @@ namespace LastRing.Tests
                 (2, "Bob", Team.Bravo, false),
                 (3, "Cy", Team.Alpha, false),
             };
-            var bytes = Proto.Welcome(7, Team.Bravo, 99887766, GameState.Lobby, players);
+            var bytes = Proto.Welcome(7, Team.Bravo, 99887766, GameState.Lobby,
+                MatchMode.Tdm, 2, players);
             var (type, payload) = OneMessage(bytes);
             AssertEq(Msg.Welcome, type, "type");
             Proto.ReadWelcome(payload, out int id, out Team team, out uint seed,
-                out GameState st, out int ts, out var back);
+                out GameState st, out MatchMode mode, out byte mapId,
+                out int ts, out var back);
             AssertEq(7, id, "id");
             AssertEq(Team.Bravo, team, "team");
             AssertEq(99887766u, seed, "seed");
             AssertEq(GameState.Lobby, st, "state");
+            AssertEq(MatchMode.Tdm, mode, "mode");
+            AssertEq((byte)2, mapId, "map");
             AssertEq(Rules.TeamSize, ts, "team size");
             AssertEq(3, back.Count, "count");
             AssertEq("Cy", back[2].name, "name[2]");
@@ -497,6 +503,7 @@ namespace LastRing.Tests
         private static void TestReassemblerSplitHeader()
         {
             var m = Proto.Welcome(1, Team.Alpha, 5, GameState.Lobby,
+                MatchMode.Royale, 0,
                 new List<(int, string, Team, bool)> { (1, "x", Team.Alpha, false) });
             var re = new Proto.Reassembler();
             var got = new List<Msg>();
@@ -963,6 +970,77 @@ namespace LastRing.Tests
 
             // Zone still damages and the lone player still respawns.
             Assert(m.Find(1) != null, "player still present after long run");
+        }
+
+        private static void TestTdmScoreRespawn()
+        {
+            // 1v1 TDM: Alpha shoots Bravo to the score limit. No DBNO —
+            // lethal damage is an instant kill worth one point.
+            var m = NewMatch(1, 1, seed: 777);
+            m.Mode = MatchMode.Tdm;
+            StartPlaying(m);
+            var a = m.Players[0];
+            var b = m.Players[1];
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+
+            // Teams spawn on opposite sides of the arena.
+            Assert(Math.Sign(a.X) != Math.Sign(b.X) || Math.Abs(a.X) < 1f
+                || Math.Abs(b.X) < 1f, "teams on opposite sides");
+
+            int guard = 0;
+            while (m.State == GameState.Playing && guard++ < 5000)
+            {
+                foreach (var p in m.Players) if (p.Alive) p.SpawnProtect = 0f;
+                // Keep them in rifle range of each other.
+                a.X = -6f; a.Z = 0f;
+                b.X = 6f; b.Z = 0f;
+                if (b.Alive && m.ConsumeShot(a))
+                    m.ApplyHit(a, b.Id, 12f, headshot: false);
+                m.Tick(0.05f);
+            }
+            Assert(guard < 5000, "TDM must reach the score limit");
+            AssertEq(GameState.Finished, m.State, "finished");
+            AssertEq(EndReason.ScoreLimit, m.Reason, "score limit reason");
+            AssertEq(Team.Alpha, m.Winner, "alpha won");
+            AssertEq(Rules.TdmKillsToWin, m.Score(Team.Alpha), "alpha score");
+            Assert(b.Deaths >= Rules.TdmKillsToWin, "bravo died repeatedly");
+            // Respawn timer is the short TDM one (checked via a fresh kill).
+            Assert(m.Score(Team.Bravo) == 0, "bravo scored nothing");
+            Console.WriteLine($"    TDM done in {m.MatchTime:F0}s sim-time");
+        }
+
+        private static void TestTdmArena()
+        {
+            // TDM arena rules: zone frozen at start radius and harmless,
+            // no vehicles, players always respawn with a fresh loadout.
+            var m = NewMatch(2, 2, seed: 4242);
+            m.Mode = MatchMode.Tdm;
+            StartPlaying(m);
+
+            float r0 = m.Zone.Radius;
+            for (int i = 0; i < 1200; i++) m.Tick(0.05f); // 60 s sim time
+            AssertNear(r0, m.Zone.Radius, 0.01f, "zone frozen");
+            Assert(!m.Zone.Done, "zone never done");
+            AssertEq(0, m.Vehicles.Count, "no vehicles in TDM");
+
+            // Kill someone, wait out the 2.5 s respawn, expect full reset.
+            // TDM has no DBNO: lethal damage is an instant kill.
+            var victim = m.Players.First(p => p.Team == Team.Bravo);
+            var killer = m.Players.First(p => p.Team == Team.Alpha);
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+            Assert(m.ApplyDamage(victim, killer, 10000f), "lethal");
+            Assert(!victim.Alive, "instant kill, no DBNO");
+            Assert(!victim.Downed, "never downed in TDM");
+            AssertEq(1, killer.Kills, "kill credited");
+            AssertNear(Rules.TdmRespawnSec, victim.RespawnTimer, 0.01f,
+                "TDM respawn timer");
+
+            float wait = 0f;
+            while (!victim.Alive && wait < 5f) { m.Tick(0.05f); wait += 0.05f; }
+            Assert(victim.Alive, "respawned");
+            AssertNear(Rules.PlayerMaxHp, victim.Hp, 0.01f, "full hp");
+            AssertEq(1, victim.ArmorLevel, "respawn armor");
+            Assert(victim.SpawnProtect > 0f, "spawn protection");
         }
 
         /* ---------------- Phase A: CODM-style loot ---------------- */

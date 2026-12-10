@@ -558,28 +558,72 @@ namespace LastRing.Unity
 
             Vector3 r = Input.gyro.rotationRateUnbiased;
             Vector2 rate;
-            switch (Screen.orientation)
+            // Adaptive mapping: derive the look axes from where gravity says
+            // "up" currently is, instead of trusting Screen.orientation.
+            // Yaw is the rotation about the world vertical (dot with up),
+            // pitch is the rotation about the screen-plane horizontal axis
+            // (cross of up and the screen normal). Both vectors live in the
+            // same sensor frame, so when the phone flips from portrait to
+            // landscape mid-match the axes follow it automatically — the
+            // "worked until I rotated the phone, then it inverted" bug.
+            Vector3 g = Input.gyro.gravity;
+            bool adaptive = g.sqrMagnitude > 0.25f; // sanity: sensor present
+            if (adaptive)
             {
-                // Unity reports the rate in SCREEN axes on Android (the
-                // platform already rotates the sensor with the display), so
-                // in landscape yaw is the vertical-axis component r.y and
-                // pitch is r.x. The old mapping took r.x as yaw, which made
-                // leaning the phone left/right pitch the view instead —
-                // exactly the "feels like portrait" report.
-                case ScreenOrientation.LandscapeLeft:
-                    rate = new Vector2(-r.y, -r.x); break;
-                case ScreenOrientation.LandscapeRight:
-                    rate = new Vector2(r.y, r.x); break;
-                case ScreenOrientation.PortraitUpsideDown:
-                    rate = new Vector2(r.y, -r.x); break;
-                default: // Portrait
-                    rate = new Vector2(-r.y, r.x); break;
+                Vector3 up = -g.normalized;                  // world up, device axes
+                float yawRate = -Vector3.Dot(r, up);
+                Vector3 pitchAxis = Vector3.Cross(up, Vector3.forward);
+                if (pitchAxis.sqrMagnitude > 0.04f)          // not staring straight down
+                {
+                    rate = new Vector2(yawRate,
+                        Vector3.Dot(r, pitchAxis.normalized));
+                    GyroFrame = 1;
+                }
+                else
+                {
+                    rate = FallbackRate(r);                  // phone flat — degenerate
+                    GyroFrame = 2;
+                }
+            }
+            else
+            {
+                rate = FallbackRate(r);
+                GyroFrame = 0;
             }
 
             // rate (rad/s) -> degrees this frame. Negative yaw rate when the
             // phone turns right, positive pitch when the screen tips down:
             // the mappings above already carry those signs.
-            LookDelta += rate * (Mathf.Rad2Deg * Time.deltaTime * GyroSens);
+            LookDelta += rate * ((GyroInvert != 0 ? -1f : 1f)
+                                 * Mathf.Rad2Deg * Time.deltaTime * GyroSens);
+        }
+
+        /// <summary>0 = orientation fallback, 1 = gravity-adaptive, 2 =
+        /// adaptive skipped (phone flat). Diag-only, surfaces in the header
+        /// gy= field so a device log explains which mapping ran.</summary>
+        public static int GyroFrame;
+
+        /// <summary>Player-facing escape hatch if a device still reports
+        /// inverted axes: flips both gyro axes at once.</summary>
+        public static int GyroInvert;
+
+        /// <summary>Static per-orientation mapping (the v1.10 behaviour) used
+        /// only when gravity is missing or the phone lies flat. Sign note:
+        /// turning the phone right must read as +yaw, tipping the screen top
+        /// toward the ground as +pitch (look down), matching touch/mouse.</summary>
+        private static Vector2 FallbackRate(Vector3 r)
+        {
+            switch (Screen.orientation)
+            {
+                case ScreenOrientation.LandscapeLeft:
+                    return new Vector2(-r.y, -r.x);
+                case ScreenOrientation.LandscapeRight:
+                    return new Vector2(r.y, r.x);
+                case ScreenOrientation.PortraitUpsideDown:
+                    return new Vector2(r.y, -r.x);
+                default: // Portrait
+                    return new Vector2(-r.y, r.x);
+            }
         }
 
         private static void SampleTouch()

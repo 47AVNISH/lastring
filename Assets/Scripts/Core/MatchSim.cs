@@ -516,11 +516,29 @@ namespace LastRing.Core
 
         /* ---------------- lobby ---------------- */
 
+        /// <summary>Ruleset for this match. Set by the host before the
+        /// countdown and replicated in Welcome; both sides must agree or the
+        /// zone/score rules diverge.</summary>
+        public MatchMode Mode = MatchMode.Royale;
+
+        /// <summary>Selected arena (WorldBuilder.MapId). The host picks it
+        /// before hosting and it must match on every peer, so it rides in
+        /// Welcome and every peer builds the identical map.</summary>
+        public byte MapId;
+
         /// <summary>Solo practice: the lone player may start without a rival
         /// team. Win checks require both teams to have a connected player, so
         /// a solo match runs indefinitely (zone, pickups and respawns stay
         /// active) until the player leaves.</summary>
         public bool Solo;
+
+        /// <summary>Team deathmatch score = that team's total kills.</summary>
+        public int Score(Team t)
+        {
+            int n = 0;
+            foreach (var p in Players) if (p.Team == t) n += p.Kills;
+            return n;
+        }
 
         public bool CanStart => State == GameState.Lobby && (Solo
             ? CountTeam(Team.Alpha) + CountTeam(Team.Bravo) >= 1
@@ -538,11 +556,19 @@ namespace LastRing.Core
             uint spawnSeed = Seed;
             var rng = new Prng(spawnSeed ^ 0xBEEF1234u);
             Zone = new ZoneSim(Seed ^ ZoneSeedSalt);
+            Vehicles.Clear();
+            Pickups.Clear();
             foreach (var p in Players)
             {
                 if (!p.Connected) continue;
                 p.ResetForMatch(0f, 0f, p.Team);
-                PlaceSpawn(p, rng);
+                if (Mode == MatchMode.Tdm)
+                {
+                    p.ArmorLevel = 1;
+                    p.ArmorHp = Rules.ArmorMaxHp[1];
+                    PlaceTdmSpawn(p, rng);
+                }
+                else PlaceSpawn(p, rng);
             }
             State = GameState.Playing;
             MatchTime = 0f;
@@ -552,8 +578,31 @@ namespace LastRing.Core
             _zoneTickAcc = 0f;
             _airdropSeq = 0;
             _nextAirdropAt = Rules.AirdropFirstAt;
-            GenerateVehicles();
+            if (Mode != MatchMode.Tdm) GenerateVehicles();
             OnMatchStart?.Invoke();
+        }
+
+        /// <summary>TDM respawn: fixed team base (Alpha west, Bravo east) with
+        /// a small jitter, rejected-sampled clear of geometry. Never depends on
+        /// the zone, which does not move in this mode.</summary>
+        private void PlaceTdmSpawn(PlayerState p, Prng rng)
+        {
+            float side = p.Team == Team.Alpha ? -1f : 1f;
+            const float clear = Rules.PlayerRadius + 0.5f;
+            float x = side * (Rules.MapHalfSize - 16f);
+            float z = 0f;
+            for (int t = 0; t < 40; t++)
+            {
+                x = side * (Rules.MapHalfSize - 16f) + rng.Range(-7f, 7f);
+                z = rng.Range(-16f, 16f);
+                x = Math.Clamp(x, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
+                z = Math.Clamp(z, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
+                if (!Blocked(x, z, clear)) break;
+            }
+            p.X = x;
+            p.Z = z;
+            p.Y = 0f;
+            p.Yaw = p.Team == Team.Alpha ? 90f : -90f;
         }
 
         /// <summary>Put a player inside the current zone, on their team's side
@@ -640,17 +689,22 @@ namespace LastRing.Core
             // Airdrops: host-scheduled crates parachuting into the zone.
             // (Clients only run Zone.Tick + TickPickups — they learn about
             // crates from the AirdropSpawned/landed events.)
-            if (MatchTime >= _nextAirdropAt)
+            if (Mode != MatchMode.Tdm && MatchTime >= _nextAirdropAt)
             {
                 _nextAirdropAt = MatchTime + Rules.AirdropInterval;
                 SpawnAirdrop();
             }
 
-            // Zone
-            Zone.Tick(dt);
-            _zoneTickAcc += dt;
-            bool zoneDamageTick = _zoneTickAcc >= Rules.ZoneTick;
-            if (zoneDamageTick) _zoneTickAcc -= Rules.ZoneTick;
+            // Zone — battle royale only. TDM keeps the circle static and
+            // harmless so the arena is the whole play space.
+            bool zoneDamageTick = false;
+            if (Mode != MatchMode.Tdm)
+            {
+                Zone.Tick(dt);
+                _zoneTickAcc += dt;
+                zoneDamageTick = _zoneTickAcc >= Rules.ZoneTick;
+                if (zoneDamageTick) _zoneTickAcc -= Rules.ZoneTick;
+            }
 
             foreach (var p in Players)
             {
@@ -754,7 +808,21 @@ namespace LastRing.Core
 
             if (State == GameState.Playing) // may have changed via elimination
             {
-                if (alphaConnected && bravoConnected)
+                if (Mode == MatchMode.Tdm)
+                {
+                    int sa = Score(Team.Alpha), sb = Score(Team.Bravo);
+                    if (sa >= Rules.TdmKillsToWin && sa > sb)
+                        EndMatch(Team.Alpha, EndReason.ScoreLimit);
+                    else if (sb >= Rules.TdmKillsToWin && sb > sa)
+                        EndMatch(Team.Bravo, EndReason.ScoreLimit);
+                    else if (MatchTime >= Rules.TdmTimeLimit)
+                    {
+                        if (sa == sb) EndDraw();
+                        else EndMatch(sa > sb ? Team.Alpha : Team.Bravo,
+                            EndReason.TimeLimit);
+                    }
+                }
+                else if (alphaConnected && bravoConnected)
                 {
                     if (alphaAlive == 0 && bravoAlive == 0)
                         EndDraw(); // zone killed both in the same tick
@@ -888,7 +956,9 @@ namespace LastRing.Core
 
             if (victim.Hp <= 0f)
             {
-                if (victim.Downed)
+                if (Mode == MatchMode.Tdm)
+                    Kill(victim, attacker);          // no DBNO in deathmatch
+                else if (victim.Downed)
                     Kill(victim, attacker);          // any damage while downed = out
                 else if (attacker != null)
                     KnockDown(victim, attacker);    // player damage → DBNO knockdown
@@ -920,7 +990,8 @@ namespace LastRing.Core
             victim.Hp = 0f;
             victim.Alive = false;
             victim.Deaths++;
-            victim.RespawnTimer = 3f;
+            victim.RespawnTimer = Mode == MatchMode.Tdm
+                ? Rules.TdmRespawnSec : 3f;
             victim.ReloadTimer = 0f;
             victim.MedkitTimer = 0f;
             victim.ClearDowned();
@@ -928,6 +999,18 @@ namespace LastRing.Core
             {
                 killer.Kills++;
                 killer.Credits += Rules.KillCredit; // kill → credit → shop
+                if (Mode == MatchMode.Tdm)
+                {
+                    // CODM-style resupply: a kill tops the mag and floors the
+                    // reserve, so a surviving streak never ends holding an
+                    // empty rifle (TDM has no ground loot to refresh from).
+                    var g = killer.CurGun;
+                    if (g != null && g.Base != WeaponId.None)
+                    {
+                        g.Mag = g.MagSize;
+                        g.Reserve = Math.Max(g.Reserve, 90);
+                    }
+                }
             }
             OnKill?.Invoke(victim, killer);
         }
@@ -935,10 +1018,24 @@ namespace LastRing.Core
         private void Respawn(PlayerState p)
         {
             var rng = new Prng((uint)(Seed ^ (uint)(p.Id * 7919 + PhaseSeed())));
-            PlaceSpawn(p, rng);
+            if (Mode == MatchMode.Tdm)
+            {
+                PlaceTdmSpawn(p, rng);
+                p.Gun1 = WeaponInstance.CreateStarting();
+                p.Gun2 = WeaponInstance.Empty();
+                p.ActiveSlot = 0;
+                p.ArmorLevel = 1;
+                p.ArmorHp = Rules.ArmorMaxHp[1];
+                p.HelmetLevel = 0;
+                p.Grenades = 0;
+                p.Medkits = 0;
+                p.Credits = 0;
+            }
+            else PlaceSpawn(p, rng);
             p.Hp = Rules.PlayerMaxHp;
             p.Alive = true;
-            p.SpawnProtect = Rules.RespawnProtectSec;
+            p.SpawnProtect = Mode == MatchMode.Tdm
+                ? Rules.TdmSpawnProtectSec : Rules.RespawnProtectSec;
             // Inventory survives a practice respawn — you keep what you looted.
             p.ReloadTimer = 0f;
             p.MedkitTimer = 0f;

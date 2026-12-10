@@ -34,6 +34,11 @@ namespace LastRing.Unity
         public float MatchTime;
         public bool Solo;
 
+        /// <summary>Lobby selection: ruleset and arena the host will start.
+        /// Persisted so a playtest keeps the last choice.</summary>
+        public MatchMode ModeSel = MatchMode.Royale;
+        public MapId MapSel = MapId.Crossroads;
+
         [Header("Players")]
         public LocalPlayer Local;
         public readonly Dictionary<int, PlayerVisual> Remotes = new Dictionary<int, PlayerVisual>();
@@ -211,6 +216,9 @@ namespace LastRing.Unity
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             InputManager.TouchMode = Application.isMobilePlatform;
             Fpp = PlayerPrefs.GetInt("fpp", 0) == 1;
+            ModeSel = (MatchMode)Mathf.Clamp(PlayerPrefs.GetInt("lobby.mode", 0), 0, 1);
+            MapSel = (MapId)Mathf.Clamp(PlayerPrefs.GetInt("lobby.map", 0), 0,
+                WorldBuilder.MapCount - 1);
             PlayerName = "Player" + UnityEngine.Random.Range(100, 999);
 
             Sfx.Init(gameObject);
@@ -224,7 +232,7 @@ namespace LastRing.Unity
             // worked (and force-registers if it didn't).
             try
             {
-                WorldBuilder.Build();
+                WorldBuilder.Build(MapSel);
             }
             catch (System.Exception e)
             {
@@ -521,7 +529,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r5";
+        private const string DiagRev = "r6"; // v1.11: adaptive gyro + scope ADS + TDM + maps
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -653,6 +661,8 @@ namespace LastRing.Unity
                     $"so={HudLayout.SafeOriginPx.x:F0},{HudLayout.SafeOriginPx.y:F0} " +
                     $"touch={(InputManager.TouchMode ? 1 : 0)} " +
                     $"gyro={Settings.GyroMode} gyros={SystemInfo.supportsGyroscope} " +
+                    $"gy={InputManager.GyroFrame} inv={Settings.GyroInvert} " +
+                    $"mode={(int)ModeSel} map={(int)MapSel} " +
                     $"fps={Application.targetFrameRate} hz={Settings.RefreshRate()} " +
                     $"hudc={HudConfig.CustomCount} huds={HudConfig.SizeCount}");
                 _diagW.Flush();
@@ -792,8 +802,16 @@ namespace LastRing.Unity
             Net?.Close();
 
             _seed = (uint)Environment.TickCount ^ (uint)UnityEngine.Random.Range(1, int.MaxValue);
+            // Rebuild the arena before the sim exists, so the host's solids,
+            // minimap and spawn search all describe the chosen map.
+            WorldBuilder.Build(MapSel);
+            PlayerPrefs.SetInt("lobby.mode", (int)ModeSel);
+            PlayerPrefs.SetInt("lobby.map", (int)MapSel);
+            PlayerPrefs.Save();
             Sim = NewSim(_seed);
             Sim.Solo = solo;
+            Sim.Mode = ModeSel;
+            Sim.MapId = (byte)MapSel;
             Solo = solo;
             Server = new HostServer(Sim);
             Server.Start();
@@ -843,6 +861,27 @@ namespace LastRing.Unity
             else
             {
                 Discovery.StartBeacon(PlayerName, () => HostPlayerCount);
+            }
+            Sfx.Play("click");
+        }
+
+        /// <summary>Menu-only map switch: rebuild the arena so the lobbyless
+        /// preview (and the next host's solids) match the selection.</summary>
+        public void SelectMap(MapId id)
+        {
+            MapSel = id;
+            PlayerPrefs.SetInt("lobby.map", (int)id);
+            PlayerPrefs.Save();
+            if (Mode != AppMode.Menu) return; // never swap geometry mid-match
+            try
+            {
+                WorldBuilder.Build(id);
+                Physics.SyncTransforms();
+                PhysProbe();
+            }
+            catch (System.Exception e)
+            {
+                BuildErr = e.GetType().Name + ": " + e.Message;
             }
             Sfx.Play("click");
         }
@@ -1109,8 +1148,9 @@ namespace LastRing.Unity
                 net.Send(Proto.Ping(_pingSeq++));
             }
 
-            // Zone runs locally (deterministic copy of the host's).
-            if (State == GameState.Playing && Sim != null && Sim.Zone != null)
+            // Zone runs locally (deterministic copy of the host's) — BR only.
+            if (State == GameState.Playing && Sim != null && Sim.Zone != null
+                && Sim.Mode != MatchMode.Tdm)
                 Sim.Zone.Tick(dt);
 
             // Pickups
@@ -1178,12 +1218,19 @@ namespace LastRing.Unity
         private void HandleWelcome(byte[] p)
         {
             Proto.ReadWelcome(p, out int id, out Team team, out uint seed,
-                out GameState st, out int teamSize, out var roster);
+                out GameState st, out MatchMode mode, out byte mapId,
+                out int teamSize, out var roster);
 
             MyId = id;
             MyTeam = team;
             _seed = seed;
+            ModeSel = mode;
+            MapSel = (MapId)mapId;
+            // The host owns map choice: rebuild before the sim captures solids.
+            WorldBuilder.Build(MapSel);
             Sim = NewSim(seed);
+            Sim.Mode = mode;
+            Sim.MapId = mapId;
             State = st;
 
             PlaceInLobby(id, out float lx, out float lz, out float lyaw);
@@ -1333,8 +1380,11 @@ namespace LastRing.Unity
                     if (Sim == null) Sim = NewSim(seed);
                     Sim.Seed = seed;
                     Sim.Zone = new ZoneSim(seed ^ MatchSim.ZoneSeedSalt);
-                    Sim.GeneratePickups();
-                    RebuildPickupVisuals();
+                    if (Sim.Mode != MatchMode.Tdm)
+                    {
+                        Sim.GeneratePickups();
+                        RebuildPickupVisuals();
+                    }
                     ClearGrenadeVisuals();
                     ClearVehicleVisuals();
                     KillFeed.Clear();
@@ -1352,7 +1402,10 @@ namespace LastRing.Unity
                     var reason = (EndReason)r.U8();
                     string text = draw ? "DRAW!"
                         : winner == Team.Alpha ? "ALPHA WINS!" : "BRAVO WINS!";
-                    Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time" : "elimination"), 5f);
+                    Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time"
+                        : reason == EndReason.ScoreLimit ? "score limit"
+                        : reason == EndReason.TimeLimit ? "time limit"
+                        : "elimination"), 5f);
                     Sfx.Play("end");
                     break;
                 }
@@ -1749,8 +1802,11 @@ namespace LastRing.Unity
                 if (State == GameState.Playing)
                 {
                     Stats.Clear();
-                    Sim.GeneratePickups();
-                    RebuildPickupVisuals();
+                    if (Sim.Mode != MatchMode.Tdm)
+                    {
+                        Sim.GeneratePickups();
+                        RebuildPickupVisuals();
+                    }
                     ClearVehicleVisuals();
                     Server.Broadcast(Proto.EvMatchStarted(Sim.Seed, 3f));
                     KillFeed.Clear();
@@ -1831,7 +1887,10 @@ namespace LastRing.Unity
                 Server.Broadcast(Proto.EvMatchEnded(winner, draw, reason));
                 string text = draw ? "DRAW!"
                     : winner == Team.Alpha ? "ALPHA WINS!" : "BRAVO WINS!";
-                Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time" : "elimination"), 5f);
+                Banner(text + "\n" + (reason == EndReason.ZoneTime ? "zone time"
+                        : reason == EndReason.ScoreLimit ? "score limit"
+                        : reason == EndReason.TimeLimit ? "time limit"
+                        : "elimination"), 5f);
                 Sfx.Play("end");
             };
 
@@ -2131,10 +2190,26 @@ namespace LastRing.Unity
                 _rig.Aim = Local.Aiming;
                 // Per-weapon zoom: the sniper pulls down hardest, the SMG
                 // barely zooms so close fights stay readable.
-                _rig.FovAim = Local.DisplayWeapon == WeaponId.Sniper ? 26f
+                _rig.FovAim = Local.DisplayWeapon == WeaponId.Sniper ? 20f
                     : Local.DisplayWeapon == WeaponId.Dmr ? 34f
                     : Local.DisplayWeapon == WeaponId.Smg ? 56f
                     : 46f;
+
+                // TPP aim pose: the gun rises to the eye and squares up so
+                // the optic sits beside the crosshair (the HUD reticle does
+                // the precise aiming; this makes the zoom read as AIMING,
+                // not as a shoulder peek). Smoothed, FPP body is hidden.
+                _aimPose = Mathf.MoveTowards(_aimPose,
+                    Local.Aiming && !Fpp ? 1f : 0f, Time.deltaTime * 9f);
+                if (Local.Visual != null && Local.Visual.GunPivot != null)
+                {
+                    var gp = Local.Visual.GunPivot;
+                    gp.localPosition = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
+                    if (gp.childCount > 0)
+                        gp.GetChild(0).localRotation = Quaternion.Slerp(
+                            Quaternion.Euler(0f, 15f, 0f),
+                            Quaternion.Euler(0f, 3f, 0f), _aimPose);
+                }
                 _rig.Recoil = Local.Aiming ? _recoil * 0.7f : _recoil;
                 _rig.RecoilYaw = Local.Aiming ? _recoilYaw * 0.7f : _recoilYaw;
                 SyncViewState();
@@ -2330,9 +2405,16 @@ namespace LastRing.Unity
         private Transform _fpArms;
         private bool _fpArmsOn = true;
         private float _fpAim;                  // smoothed 0..1 ADS blend
+        private float _aimPose;                // smoothed TPP raise-to-eye blend
+
+        /// <summary>Local player's gun-anchor poses: relaxed hip carry vs the
+        /// raised shoulder-aim (optic toward the crosshair).</summary>
+        private static readonly Vector3 GunPivotHip = new Vector3(0.56f, 1.34f, 0.16f);
+        private static readonly Vector3 GunPivotAim = new Vector3(0.28f, 1.50f, 0.24f);
         private static readonly Vector3 FpGunHip = new Vector3(0.22f, -0.17f, 0.72f);
-        private static readonly Vector3 FpGunAim = new Vector3(0.06f, -0.05f, 0.72f);
+        private Vector3 _fpSightLocal = new Vector3(0f, 0.1f, 0.3f);
         private const float FpGunBaseScale = 0.85f;
+        private const float FpSightDist = 0.62f;  // eye relief while aiming
         private WeaponId _fpGunWeapon = WeaponId.None;
         private byte _fpGunRarity = 255;
         private int _fpGunSkin = -1;
@@ -2360,7 +2442,6 @@ namespace LastRing.Unity
 
             if (_fpGun != null)
             {
-                _fpGun.transform.localPosition = Vector3.Lerp(FpGunHip, FpGunAim, _fpAim);
                 float fovScale = 1f;
                 if (_rig != null && _rig.FovFpp > 1f)
                 {
@@ -2368,7 +2449,20 @@ namespace LastRing.Unity
                             / Mathf.Tan(_rig.FovFpp * 0.5f * Mathf.Deg2Rad);
                     fovScale = Mathf.Clamp(t, 0.45f, 1.15f);
                 }
-                _fpGun.transform.localScale = Vector3.one * (FpGunBaseScale * fovScale);
+                float scale = FpGunBaseScale * fovScale;
+
+                // Aim pose: optic on the screen axis. The gun squares up
+                // (no yaw cant) and positions itself so the sight marker
+                // lands exactly at (0, 0, eyeRelief) — dead centre.
+                Vector3 aimPos = new Vector3(0f, 0f, FpSightDist)
+                               - scale * _fpSightLocal;
+                var aimRot = Quaternion.identity;
+
+                _fpGun.transform.localPosition =
+                    Vector3.Lerp(FpGunHip, aimPos, _fpAim);
+                _fpGun.transform.localRotation =
+                    Quaternion.Slerp(Quaternion.Euler(0f, 5.5f, 0f), aimRot, _fpAim);
+                _fpGun.transform.localScale = Vector3.one * scale;
             }
         }
 
@@ -2396,6 +2490,9 @@ namespace LastRing.Unity
 
             _fpGun = PlayerVisual.BuildGunModel(w, rarity, false, finish);
             _fpGun.name = "fp_gun";
+            var sight = _fpGun.transform.Find("sight");
+            _fpSightLocal = sight != null ? sight.localPosition
+                : new Vector3(0f, 0.1f, 0.3f);
             _fpGun.transform.SetParent(_fpView, false);
             _fpGun.transform.localPosition = FpGunHip;
             _fpGun.transform.localRotation = Quaternion.Euler(0f, 5.5f, 0f);
@@ -2605,6 +2702,7 @@ namespace LastRing.Unity
             BuyStationHint = -1;
             InputManager.BuyMenuOpen = false;
             if (Sim == null || State != GameState.Playing || Local == null) return;
+            if (Sim.Mode == MatchMode.Tdm) return; // no economy in deathmatch
             if (!Local.Alive || Local.DisplayDowned) return;
             if (DrivingVehicle >= 0) return; // sealed inside a hull
 

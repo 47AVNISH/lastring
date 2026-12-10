@@ -4,12 +4,34 @@ using LastRing.Core;
 
 namespace LastRing.Unity
 {
+    /// <summary>Selectable arena. Ids travel in Welcome, so host and clients
+    /// always generate the same map from the same seed + preset.</summary>
+    public enum MapId : byte
+    {
+        Crossroads = 0,
+        Harbor = 1,
+        Foundry = 2,
+        Ridge = 3,
+    }
+
     /// <summary>Builds the arena procedurally from a FIXED seed so every player
     /// on the LAN sees an identical map (no scene file, no asset bundles).
     /// Exposes footprint rects for the minimap.</summary>
     public static class WorldBuilder
     {
         public const uint MapSeed = 20260101u;
+        public const int MapCount = 4;
+
+        public static readonly string[] MapNames =
+        { "CROSSROADS", "HARBOR", "FOUNDRY", "RIDGE" };
+
+        public static MapId Current = MapId.Crossroads;
+
+        public static string Name(MapId id) =>
+            MapNames[((int)id % MapCount + MapCount) % MapCount];
+
+        public static MapId Cycle(MapId id, int dir) =>
+            (MapId)((((int)id + dir) % MapCount + MapCount) % MapCount);
 
         /// <summary>Footprints (x, z, width, depth) of solid structures — used
         /// by the minimap.</summary>
@@ -20,63 +42,153 @@ namespace LastRing.Unity
         public static readonly List<MatchSim.Solid> Solids = new List<MatchSim.Solid>();
 
         private static readonly Dictionary<int, Material> Mats = new Dictionary<int, Material>();
-        private static Transform _root;
-
-        // Decorative palettes (flat colours read best with the Standard shader).
-        private static readonly int[] BuildingPalette =
-        {
-            0x8C8C8C, 0xA6906B, 0x6E7F8F, 0xB9A88F, 0x7E8A78, 0x9AA7B5,
-        };
-        private static readonly int[] CanopyPalette =
-        {
-            0x3F7A34, 0x47853B, 0x37702E, 0x4A8C41,
-        };
         private static readonly int[] CratePalette = { 0x8A6B42, 0x9A7B4F, 0xA98C5E };
         private static readonly Color WindowCol = ColorFrom(0x2E3E4E);
+        private static Transform _root;
+        private static MapId _built = (MapId)255;
 
-        public static void Build()
+        // Per-map layout + palette. Counts are deliberately different so the
+        // four arenas read as different places, not recolours of one street.
+        private struct Style
         {
-            if (_root != null) return;
+            public int[] Buildings;
+            public int[] Canopy;
+            public int BuildingCount;
+            public int TreeCount;
+            public int CrateCount;
+            public int LowWallCount;
+            public int RockCount;
+            public bool Roads;
+            public bool Lamps;
+            public int CenterKind;     // 0 platform, 1 container yard, 2 foundry, 3 outcrop
+            public int GroundBase, GroundLight, GroundDark;
+            public int RoadColor;
+            public float FogDensity;
+            public Color FogColor;
+        }
+
+        private static Style StyleFor(MapId id)
+        {
+            switch (id)
+            {
+                case MapId.Harbor:
+                    return new Style
+                    {
+                        Buildings = new[] { 0x8A8F8A, 0x6E8592, 0x9A8E76, 0x7A8A82, 0xA0A6A2 },
+                        Canopy = new[] { 0x3F7A34, 0x47853B, 0x37702E },
+                        BuildingCount = 9, TreeCount = 7, CrateCount = 46,
+                        LowWallCount = 6, RockCount = 5,
+                        Roads = true, Lamps = false, CenterKind = 1,
+                        GroundBase = 0x6E6A57, GroundLight = 0x7C7864,
+                        GroundDark = 0x605D4C, RoadColor = 0x353940,
+                        FogDensity = 0.0062f, FogColor = new Color(0.70f, 0.78f, 0.84f),
+                    };
+
+                case MapId.Foundry:
+                    return new Style
+                    {
+                        Buildings = new[] { 0x6B5A4C, 0x7A7268, 0x5E6468, 0x8A6E52, 0x707A7C },
+                        Canopy = new[] { 0x3C5A30, 0x446B36, 0x33502A },
+                        BuildingCount = 10, TreeCount = 1, CrateCount = 26,
+                        LowWallCount = 16, RockCount = 9,
+                        Roads = true, Lamps = true, CenterKind = 2,
+                        GroundBase = 0x565A5E, GroundLight = 0x62666A,
+                        GroundDark = 0x4B4F53, RoadColor = 0x2F3338,
+                        FogDensity = 0.0055f, FogColor = new Color(0.63f, 0.67f, 0.70f),
+                    };
+
+                case MapId.Ridge:
+                    return new Style
+                    {
+                        Buildings = new[] { 0x8A7A62, 0x9A8A70, 0x6E7A62, 0x7E8A6E, 0xA19278 },
+                        Canopy = new[] { 0x3F7A34, 0x47853B, 0x37702E, 0x4A8C41 },
+                        BuildingCount = 12, TreeCount = 36, CrateCount = 16,
+                        LowWallCount = 8, RockCount = 28,
+                        Roads = true, Lamps = true, CenterKind = 3,
+                        GroundBase = 0x5B6B3E, GroundLight = 0x6A7B49,
+                        GroundDark = 0x4D5C35, RoadColor = 0x4A4438,
+                        FogDensity = 0.0038f, FogColor = new Color(0.70f, 0.78f, 0.72f),
+                    };
+
+                default:
+                    return new Style
+                    {
+                        Buildings = new[] { 0x8C8C8C, 0xA6906B, 0x6E7F8F, 0xB9A88F, 0x7E8A78, 0x9AA7B5 },
+                        Canopy = new[] { 0x3F7A34, 0x47853B, 0x37702E, 0x4A8C41 },
+                        BuildingCount = 13, TreeCount = 22, CrateCount = 30,
+                        LowWallCount = 10, RockCount = 14,
+                        Roads = true, Lamps = true, CenterKind = 0,
+                        GroundBase = 0x4C6B3F, GroundLight = 0x557A46,
+                        GroundDark = 0x43603A, RoadColor = 0x3A3E44,
+                        FogDensity = 0.0045f, FogColor = new Color(0.66f, 0.76f, 0.88f),
+                    };
+            }
+        }
+
+        public static void Build() => Build(Current);
+
+        public static void Build(MapId id)
+        {
+            if (_root != null && _built == id) return;
+            if (_root != null)
+            {
+                // Disable first: Destroy is deferred to end of frame and a
+                // half-living duplicate arena would keep its colliders.
+                _root.gameObject.SetActive(false);
+                Object.Destroy(_root.gameObject);
+                _root = null;
+            }
+
+            Current = id;
+            _built = id;
             _root = new GameObject("World").transform;
             Obstacles.Clear();
             Solids.Clear();
 
-            var rng = new Prng(MapSeed);
+            var st = StyleFor(id);
+            uint seed = MapSeed + (uint)id * 0x9E3779B1u;
+            var rng = new Prng(seed);
             float half = Rules.MapHalfSize;
 
+            RenderSettings.fog = true;
+            RenderSettings.fogMode = FogMode.Exponential;
+            RenderSettings.fogDensity = st.FogDensity;
+            RenderSettings.fogColor = st.FogColor;
+
             // Roof and canopy anchors recorded during placement (no rng
-            // spent) so Phase-H polish can be generated AFTER the rocks
-            // without shifting the seeded stream for anything above.
+            // spent) so polish can be generated AFTER the rocks without
+            // shifting the seeded stream for anything above.
             var buildings = new List<(float x, float z, float w, float d, float h, float yaw)>();
             var trees = new List<Vector3>();
 
-            // Ground — flat plane wearing a procedurally mottled grass texture.
+            // Ground — flat plane wearing a procedurally mottled texture.
             var ground = Make(PrimitiveType.Cube, "ground", new Vector3(0f, -0.5f, 0f),
                 new Vector3(half * 2f + 8f, 1f, half * 2f + 8f), Color.white, Quaternion.identity);
             var gmat = Fx.Std(Color.white);
-            gmat.mainTexture = MakeGroundTexture();
+            gmat.mainTexture = MakeGroundTexture(st);
             gmat.mainTextureScale = new Vector2(10f, 10f);
-            gmat.SetFloat("_Glossiness", 0.06f);   // dry grass, not plastic
+            gmat.SetFloat("_Glossiness", 0.06f);   // dry ground, not plastic
             ground.GetComponent<Renderer>().sharedMaterial = gmat;
 
-            // Roads: two asphalt strips crossing the arena with dashed lane
-            // markings — visual only (colliders stripped) so movement and
-            // ground queries never notice them, but the map reads like a
-            // real place from the air and on foot.
-            float roadLen = half * 2f;
-            MakeDecal(PrimitiveType.Cube, "road_x", new Vector3(0f, 0.012f, 0f),
-                new Vector3(roadLen, 0.024f, 7f), ColorFrom(0x3A3E44),
-                Quaternion.identity, 0.08f);
-            MakeDecal(PrimitiveType.Cube, "road_z", new Vector3(0f, 0.014f, 0f),
-                new Vector3(7f, 0.024f, roadLen), ColorFrom(0x3A3E44),
-                Quaternion.identity, 0.08f);
-            var laneCol = new Color(0.93f, 0.88f, 0.62f);
-            for (float x = -half + 6f; x < half - 4f; x += 9f)
-                MakeDecal(PrimitiveType.Cube, "lane", new Vector3(x, 0.03f, 0f),
-                    new Vector3(3.2f, 0.02f, 0.35f), laneCol, Quaternion.identity, 0.05f);
-            for (float z = -half + 6f; z < half - 4f; z += 9f)
-                MakeDecal(PrimitiveType.Cube, "lane", new Vector3(0f, 0.032f, z),
-                    new Vector3(0.35f, 0.02f, 3.2f), laneCol, Quaternion.identity, 0.05f);
+            // Roads: two strips crossing the arena with dashed lane markings.
+            if (st.Roads)
+            {
+                float roadLen = half * 2f;
+                var roadCol = ColorFrom(st.RoadColor);
+                MakeDecal(PrimitiveType.Cube, "road_x", new Vector3(0f, 0.012f, 0f),
+                    new Vector3(roadLen, 0.024f, 7f), roadCol,
+                    Quaternion.identity, 0.08f);
+                MakeDecal(PrimitiveType.Cube, "road_z", new Vector3(0f, 0.014f, 0f),
+                    new Vector3(7f, 0.024f, roadLen), roadCol,
+                    Quaternion.identity, 0.08f);
+                var laneCol = new Color(0.93f, 0.88f, 0.62f);
+                for (float x = -half + 6f; x < half - 4f; x += 9f)
+                    MakeDecal(PrimitiveType.Cube, "lane", new Vector3(x, 0.03f, 0f),
+                        new Vector3(3.2f, 0.02f, 0.35f), laneCol, Quaternion.identity, 0.05f);
+                for (float z = -half + 6f; z < half - 4f; z += 9f)
+                    MakeDecal(PrimitiveType.Cube, "lane", new Vector3(0f, 0.032f, z),
+                        new Vector3(0.35f, 0.02f, 3.2f), laneCol, Quaternion.identity, 0.05f);
+            }
 
             // Border walls (with a darker cap so the rim reads against the sky).
             float wallH = 7f, wallT = 2f, span = half * 2f + wallT * 2f;
@@ -104,42 +216,13 @@ namespace LastRing.Unity
             Make(PrimitiveType.Cube, "cap_w", new Vector3(-half - 1f, wallH + 0.15f, 0f),
                 new Vector3(wallT + 0.3f, 0.3f, span), capCol, Quaternion.identity);
 
-            // Central platform with four ramps — the crown of the arena.
-            Make(PrimitiveType.Cube, "platform", new Vector3(0f, 1.5f, 0f),
-                new Vector3(18f, 3f, 18f), ColorFrom(0x7A6A55), Quaternion.identity);
-            AddObstacle(0f, 0f, 18f, 18f, 3f);
-            for (int i = 0; i < 4; i++)
-            {
-                float ang = i * 90f;
-                Vector3 dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
-                Vector3 pos = dir * 12.5f;
-                // Local +z points outward; +18° pitch drops the outer end to
-                // the ground. Centre y = 1.325 puts the inner top corner flush
-                // with the platform crown (1.325 + 1.676 = 3.001) and the
-                // ground-side lip at ~0.22 m — under the 0.35 m step offset,
-                // so the capsule steps onto the incline instead of jamming
-                // against the old 0.40 m end cap (which also let a pushing
-                // player visually clip into the ramp face).
-                Make(PrimitiveType.Cube, "ramp_" + i, new Vector3(pos.x, 1.325f, pos.z),
-                    new Vector3(6f, 0.6f, 9f), ColorFrom(0x8A7A63),
-                    Quaternion.Euler(0f, ang, 0f) * Quaternion.Euler(18f, 0f, 0f));
-            }
-            // Dark trim band around the platform crown.
-            var trim = ColorFrom(0x5A4E3E);
-            Make(PrimitiveType.Cube, "trim_n", new Vector3(0f, 2.9f, 9.1f),
-                new Vector3(18.6f, 0.4f, 0.5f), trim, Quaternion.identity);
-            Make(PrimitiveType.Cube, "trim_s", new Vector3(0f, 2.9f, -9.1f),
-                new Vector3(18.6f, 0.4f, 0.5f), trim, Quaternion.identity);
-            Make(PrimitiveType.Cube, "trim_e", new Vector3(9.1f, 2.9f, 0f),
-                new Vector3(0.5f, 0.4f, 18.6f), trim, Quaternion.identity);
-            Make(PrimitiveType.Cube, "trim_w", new Vector3(-9.1f, 2.9f, 0f),
-                new Vector3(0.5f, 0.4f, 18.6f), trim, Quaternion.identity);
+            BuildCenter(st, rng);
 
             // Buildings — rejected-sampled so nothing overlaps the platform or
             // another building. Each gets a palette colour, window bands, a
             // door and a rooftop lip so it reads as a place, not a box.
             int buildingTries = 0;
-            for (int i = 0; i < 13 && buildingTries < 300; buildingTries++)
+            for (int i = 0; i < st.BuildingCount && buildingTries < 400; buildingTries++)
             {
                 float w = rng.Range(7f, 15f);
                 float d = rng.Range(7f, 15f);
@@ -147,7 +230,7 @@ namespace LastRing.Unity
                 float x = rng.Range(-half + 12f, half - 12f);
                 float z = rng.Range(-half + 12f, half - 12f);
 
-                if (Mathf.Abs(x) < 16f + w * 0.5f && Mathf.Abs(z) < 16f + d * 0.5f) continue; // platform
+                if (Mathf.Abs(x) < 16f + w * 0.5f && Mathf.Abs(z) < 16f + d * 0.5f) continue; // centre
                 bool clash = false;
                 foreach (var o in Obstacles)
                     if (Mathf.Abs(o.center.x - x) < (o.width + w) * 0.5f + 4f &&
@@ -155,7 +238,7 @@ namespace LastRing.Unity
                 if (clash) continue;
 
                 i++;
-                var col = ColorFrom(BuildingPalette[rng.Range(0, BuildingPalette.Length)]);
+                var col = ColorFrom(st.Buildings[rng.Range(0, st.Buildings.Length)]);
                 float byaw = rng.Range(-6f, 6f);
                 var brot = Quaternion.Euler(0f, byaw, 0f);
                 Make(PrimitiveType.Cube, "building_" + i, new Vector3(x, h * 0.5f, z),
@@ -163,11 +246,9 @@ namespace LastRing.Unity
                 AddObstacle(x, z, w + 1f, d + 1f, h);
                 buildings.Add((x, z, w, d, h, byaw));
 
-                // Rooftop lip so silhouettes read well.
                 Make(PrimitiveType.Cube, "building_lip_" + i, new Vector3(x, h + 0.25f, z),
                     new Vector3(w + 0.7f, 0.5f, d + 0.7f), ColorFrom(0x595959), Quaternion.identity);
 
-                // Window bands (up to 2 floors, all four faces).
                 for (int fl = 0; fl < 2; fl++)
                 {
                     float wy = 3.0f + fl * 3f;
@@ -185,7 +266,6 @@ namespace LastRing.Unity
                     }
                 }
 
-                // Door on a random face.
                 bool doorOnZ = rng.NextDouble() < 0.5;
                 Vector3 doorLocal = doorOnZ
                     ? new Vector3(0f, 1.15f, d * 0.5f + 0.04f)
@@ -198,20 +278,20 @@ namespace LastRing.Unity
             }
 
             // Crates
-            for (int i = 0; i < 30; i++)
+            for (int i = 0; i < st.CrateCount; i++)
             {
                 float x = rng.Range(-half + 6f, half - 6f);
                 float z = rng.Range(-half + 6f, half - 6f);
-                if (Mathf.Abs(x) < 11f && Mathf.Abs(z) < 11f) continue; // keep platform clear
+                if (Mathf.Abs(x) < 11f && Mathf.Abs(z) < 11f) continue; // keep centre clear
                 float s = rng.Range(1.2f, 2.2f);
                 Make(PrimitiveType.Cube, "crate_" + i, new Vector3(x, s * 0.5f, z),
                     new Vector3(s, s, s), ColorFrom(CratePalette[rng.Range(0, CratePalette.Length)]),
                     Quaternion.Euler(0f, rng.Range(0f, 90f), 0f), 0.3f);
-                AddObstacle(x, z, s + 0.6f, s + 0.6f, s); // inflated: rotation grows footprint
+                AddObstacle(x, z, s + 0.6f, s + 0.6f, s);
             }
 
             // Trees: trunk (collider) + canopy (no collider), varied greens
-            for (int i = 0; i < 22; i++)
+            for (int i = 0; i < st.TreeCount; i++)
             {
                 float x = rng.Range(-half + 5f, half - 5f);
                 float z = rng.Range(-half + 5f, half - 5f);
@@ -220,13 +300,13 @@ namespace LastRing.Unity
                     new Vector3(0.55f, 3.2f, 0.55f), ColorFrom(0x6B4F2E), Quaternion.identity);
                 Make(PrimitiveType.Sphere, "canopy_" + i, new Vector3(x, 4.6f, z),
                     new Vector3(4.4f, 3.6f, 4.4f),
-                    ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
+                    ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
                     Quaternion.identity, 0.3f);
                 trees.Add(new Vector3(x, 0f, z));
             }
 
-            // A few low walls for mid-range cover
-            for (int i = 0; i < 10; i++)
+            // Low walls for mid-range cover.
+            for (int i = 0; i < st.LowWallCount; i++)
             {
                 float x = rng.Range(-half + 10f, half - 10f);
                 float z = rng.Range(-half + 10f, half - 10f);
@@ -238,10 +318,8 @@ namespace LastRing.Unity
                 AddObstacle(x, z, size.x + 0.5f, size.z + 0.5f, 1.6f);
             }
 
-            // Rocks — natural squashed shapes break up the boxiness and give
-            // solid mid-range cover. Placed LAST so the rng stream feeding
-            // buildings/crates/trees stays byte-identical to older builds.
-            for (int i = 0; i < 14; i++)
+            // Rocks — natural squashed shapes break up the boxiness.
+            for (int i = 0; i < st.RockCount; i++)
             {
                 float x = rng.Range(-half + 6f, half - 6f);
                 float z = rng.Range(-half + 6f, half - 6f);
@@ -254,19 +332,15 @@ namespace LastRing.Unity
                 AddObstacle(x, z, s + 0.4f, s + 0.4f, s * 0.67f);
             }
 
-            /* ============ Phase H — world polish ============
+            /* ============ world polish ============
              Everything below runs AFTER the rocks, so the seeded rng stream
-             feeding buildings/crates/trees/rocks stays byte-identical to
-             earlier builds. All of it is visual-only (no Solids) unless noted. */
+             feeding the gameplay structures stays stable. Visual-only unless noted. */
 
-            // Wilderness ring: a broad plain beyond the arena walls so the
-            // horizon reads as land, not as the edge of a floating box.
             MakeDecal(PrimitiveType.Cube, "outfield",
                 new Vector3(0f, -0.62f, 0f),
                 new Vector3(half * 2f + 900f, 1f, half * 2f + 900f),
                 ColorFrom(0x46603B), Quaternion.identity, 0.05f);
 
-            // Horizon mountains — big squashed humps well past the plain.
             for (int i = 0; i < 26; i++)
             {
                 float ang = rng.Range(0f, 360f);
@@ -281,7 +355,6 @@ namespace LastRing.Unity
                     Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.1f);
             }
 
-            // Puffy cloud slabs high above the arena (billboard-ish discs).
             for (int i = 0; i < 16; i++)
             {
                 float x = rng.Range(-half - 130f, half + 130f);
@@ -293,46 +366,41 @@ namespace LastRing.Unity
                     new Color(1f, 1f, 1f, 1f), Quaternion.identity, 0.95f);
             }
 
-            // Street lamps down both roads: pole + arm + head. Real colliders
-            // (thin,0.4 m) so bullets and bodies notice them, but they are
-            // skipped wherever a building footprint already sits.
-            var lampCol = ColorFrom(0x3A3F46);
-            var headCol = new Color(1f, 0.93f, 0.72f);
-            for (float t = -half + 8f; t <= half - 8f; t += 18f)
+            if (st.Lamps)
             {
-                foreach (bool onX in new[] { true, false })
+                var lampCol = ColorFrom(0x3A3F46);
+                var headCol = new Color(1f, 0.93f, 0.72f);
+                for (float t = -half + 8f; t <= half - 8f; t += 18f)
                 {
-                    // Lamps stand just off the asphalt, alternating side.
-                    float side = ((int)(t / 18f) & 1) == 0 ? 1f : -1f;
-                    float lx = onX ? t : side * 5.6f;
-                    float lz = onX ? side * 5.6f : t;
-                    if (Mathf.Abs(lx) < 10f && Mathf.Abs(lz) < 10f) continue; // platform
+                    foreach (bool onX in new[] { true, false })
+                    {
+                        float side = ((int)(t / 18f) & 1) == 0 ? 1f : -1f;
+                        float lx = onX ? t : side * 5.6f;
+                        float lz = onX ? side * 5.6f : t;
+                        if (Mathf.Abs(lx) < 10f && Mathf.Abs(lz) < 10f) continue;
 
-                    bool inside = false;
-                    foreach (var o in Obstacles)
-                        if (lx > o.xMin - 1f && lx < o.xMax + 1f &&
-                            lz > o.yMin - 1f && lz < o.yMax + 1f) { inside = true; break; }
-                    if (inside) continue;
+                        bool inside = false;
+                        foreach (var o in Obstacles)
+                            if (lx > o.xMin - 1f && lx < o.xMax + 1f &&
+                                lz > o.yMin - 1f && lz < o.yMax + 1f) { inside = true; break; }
+                        if (inside) continue;
 
-                    Make(PrimitiveType.Cylinder, "lamp_pole",
-                        new Vector3(lx, 2.75f, lz),
-                        new Vector3(0.22f, 5.5f, 0.22f), lampCol, Quaternion.identity, 0.5f, 0.6f);
-                    AddObstacle(lx, lz, 0.4f, 0.4f, 5.5f);
-                    // Arm reaches over the road; head glows warm beneath it.
-                    Vector3 armDir = onX ? new Vector3(0f, 0f, -side) : new Vector3(-side, 0f, 0f);
-                    Make(PrimitiveType.Cube, "lamp_arm",
-                        new Vector3(lx, 5.4f, lz) + armDir * 0.9f,
-                        new Vector3(onX ? 0.16f : 1.9f, 0.16f, onX ? 1.9f : 0.16f),
-                        lampCol, Quaternion.identity, 0.5f, 0.6f);
-                    MakeDecal(PrimitiveType.Cube, "lamp_head",
-                        new Vector3(lx, 5.28f, lz) + armDir * 1.75f,
-                        new Vector3(0.7f, 0.22f, 0.7f), headCol, Quaternion.identity, 0.9f);
+                        Make(PrimitiveType.Cylinder, "lamp_pole",
+                            new Vector3(lx, 2.75f, lz),
+                            new Vector3(0.22f, 5.5f, 0.22f), lampCol, Quaternion.identity, 0.5f, 0.6f);
+                        AddObstacle(lx, lz, 0.4f, 0.4f, 5.5f);
+                        Vector3 armDir = onX ? new Vector3(0f, 0f, -side) : new Vector3(-side, 0f, 0f);
+                        Make(PrimitiveType.Cube, "lamp_arm",
+                            new Vector3(lx, 5.4f, lz) + armDir * 0.9f,
+                            new Vector3(onX ? 0.16f : 1.9f, 0.16f, onX ? 1.9f : 0.16f),
+                            lampCol, Quaternion.identity, 0.5f, 0.6f);
+                        MakeDecal(PrimitiveType.Cube, "lamp_head",
+                            new Vector3(lx, 5.28f, lz) + armDir * 1.75f,
+                            new Vector3(0.7f, 0.22f, 0.7f), headCol, Quaternion.identity, 0.9f);
+                    }
                 }
             }
 
-            // Rooftop clutter: AC boxes, water tanks and vent stacks so the
-            // skyline isn't a row of bare lids. Visual only (roofs are not
-            // reachable without a vehicle boost, and Solids stay grenade-true).
             foreach (var b in buildings)
             {
                 int kinds = 1 + rng.Range(0, 3);
@@ -367,29 +435,158 @@ namespace LastRing.Unity
                 }
             }
 
-            // Two-tier canopies: a smaller crown stacked over every tree so
-            // the foliage reads as a tree instead of a lollipop.
             foreach (var t in trees)
             {
                 float s = rng.Range(2.6f, 3.6f);
                 Make(PrimitiveType.Sphere, "canopy_top",
                     t + new Vector3(rng.Range(-0.4f, 0.4f), 6.4f, rng.Range(-0.4f, 0.4f)),
                     new Vector3(s, s * 0.8f, s),
-                    ColorFrom(CanopyPalette[rng.Range(0, CanopyPalette.Length)]),
+                    ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
                     Quaternion.identity, 0.3f);
             }
 
-            // Static batching: hundreds of procedural primitives collapse into
-            // one combined mesh per material, turning ~700 draw calls into a
-            // few dozen — the single biggest phone-FPS win. Colliders,
-            // transforms and the minimap footprint data are untouched, so
-            // movement, bullets and the HUD behave exactly the same.
             StaticBatchingUtility.Combine(_root.gameObject);
         }
 
-        /// <summary>Seamless mottled-grass texture generated from the map seed
+        /// <summary>The map's signature centrepiece. All four are readable from
+        /// a distance and give the map a different fight shape: a raised
+        /// crossroads platform, a container maze, a foundry silo yard, or a
+        /// rocky outcrop with a watchtower.</summary>
+        private static void BuildCenter(Style st, Prng rng)
+        {
+            switch (st.CenterKind)
+            {
+                case 1: // Harbour container yard
+                {
+                    var cols = new[]
+                    {
+                        ColorFrom(0x8A2F2C), ColorFrom(0x2F5E8A), ColorFrom(0x2F7A4A),
+                        ColorFrom(0xB07A2A), ColorFrom(0x6A4A8A), ColorFrom(0x9A9A8A),
+                    };
+                    for (int gx = -1; gx <= 1; gx++)
+                    for (int gz = -1; gz <= 1; gz++)
+                    {
+                        if (gx == 0 && gz == 0) continue; // leave a crossing gap
+                        float cx = gx * 8.5f, cz = gz * 8.5f;
+                        int levels = (Mathf.Abs(gx) + Mathf.Abs(gz)) % 2 == 0 ? 2 : 1;
+                        for (int lv = 0; lv < levels; lv++)
+                        {
+                            var c = cols[rng.Range(0, cols.Length)];
+                            Make(PrimitiveType.Cube, "container",
+                                new Vector3(cx, 1.35f + lv * 2.7f, cz),
+                                new Vector3(7.2f, 2.6f, 2.5f), c, Quaternion.identity, 0.35f, 0.25f);
+                            // Ribs give the container its corrugated read.
+                            for (int rib = -2; rib <= 2; rib++)
+                                MakeDecal(PrimitiveType.Cube, "container_rib",
+                                    new Vector3(cx + rib * 1.4f, 1.35f + lv * 2.7f, cz + 1.27f),
+                                    new Vector3(0.12f, 2.4f, 0.05f),
+                                    c * 0.72f, Quaternion.identity, 0.3f, 0.3f);
+                        }
+                        AddObstacle(cx, cz, 7.4f, 2.7f, 2.7f * levels);
+                    }
+                    // Dock bollards ringing the yard.
+                    for (int i = 0; i < 8; i++)
+                    {
+                        float a = i * Mathf.PI * 2f / 8f;
+                        Make(PrimitiveType.Cylinder, "bollard",
+                            new Vector3(Mathf.Cos(a) * 15f, 0.45f, Mathf.Sin(a) * 15f),
+                            new Vector3(0.5f, 0.9f, 0.5f), ColorFrom(0x4A4A48),
+                            Quaternion.identity, 0.4f, 0.4f);
+                    }
+                    break;
+                }
+
+                case 2: // Foundry silo yard
+                {
+                    Make(PrimitiveType.Cube, "foundry_slab", new Vector3(0f, 0.4f, 0f),
+                        new Vector3(22f, 0.8f, 22f), ColorFrom(0x5A5E62), Quaternion.identity);
+                    AddObstacle(0f, 0f, 22f, 22f, 0.8f);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float x = (i - 1) * 7f;
+                        Make(PrimitiveType.Cylinder, "silo", new Vector3(x, 4.6f, -3f),
+                            new Vector3(4.4f, 9.2f, 4.4f), ColorFrom(0x8A8E90),
+                            Quaternion.identity, 0.3f, 0.55f);
+                        Make(PrimitiveType.Cylinder, "silo_cap", new Vector3(x, 9.4f, -3f),
+                            new Vector3(4.8f, 0.8f, 4.8f), ColorFrom(0x6C7072),
+                            Quaternion.identity, 0.4f, 0.5f);
+                        AddObstacle(x, -3f, 4.6f, 4.6f, 9.8f);
+                        // Pipe runs from each silo to the catwalk.
+                        Make(PrimitiveType.Cylinder, "pipe",
+                            new Vector3(x, 6.2f, 1.4f),
+                            new Vector3(0.5f, 6.4f, 0.5f), ColorFrom(0x9A6A3A),
+                            Quaternion.Euler(90f, 0f, 0f), 0.35f, 0.5f);
+                    }
+                    // Raised catwalk across the yard.
+                    Make(PrimitiveType.Cube, "catwalk", new Vector3(0f, 4.2f, 8.5f),
+                        new Vector3(20f, 0.5f, 3f), ColorFrom(0x6E7378), Quaternion.identity);
+                    AddObstacle(0f, 8.5f, 20f, 3f, 4.45f);
+                    for (float x = -9f; x <= 9f; x += 6f)
+                        Make(PrimitiveType.Cylinder, "catwalk_leg",
+                            new Vector3(x, 2.1f, 8.5f),
+                            new Vector3(0.4f, 4.2f, 0.4f), ColorFrom(0x4E5256),
+                            Quaternion.identity, 0.4f, 0.5f);
+                    break;
+                }
+
+                case 3: // Ridge outcrop + watchtower
+                {
+                    for (int i = 0; i < 6; i++)
+                    {
+                        float a = i * Mathf.PI / 3f;
+                        float x = Mathf.Cos(a) * 6.5f, z = Mathf.Sin(a) * 6.5f;
+                        Make(PrimitiveType.Sphere, "outcrop",
+                            new Vector3(x, 0.9f, z), new Vector3(5.2f, 2.6f, 4.6f),
+                            ColorFrom(0x6E6A63), Quaternion.Euler(0f, i * 31f, 0f), 0.1f);
+                        AddObstacle(x, z, 5.0f, 4.4f, 1.8f);
+                    }
+                    // Watchtower: four legs, deck, roof.
+                    var wood = ColorFrom(0x6B5437);
+                    for (int lx = -1; lx <= 1; lx += 2)
+                    for (int lz = -1; lz <= 1; lz += 2)
+                        Make(PrimitiveType.Cube, "tower_leg",
+                            new Vector3(lx * 1.7f, 2.6f, lz * 1.7f),
+                            new Vector3(0.4f, 5.2f, 0.4f), wood, Quaternion.identity, 0.3f);
+                    Make(PrimitiveType.Cube, "tower_deck", new Vector3(0f, 5.2f, 0f),
+                        new Vector3(4.6f, 0.4f, 4.6f), wood, Quaternion.identity, 0.3f);
+                    Make(PrimitiveType.Cube, "tower_roof", new Vector3(0f, 7.5f, 0f),
+                        new Vector3(5.4f, 0.35f, 5.4f), ColorFrom(0x4A4438),
+                        Quaternion.identity, 0.3f);
+                    AddObstacle(0f, 0f, 4.8f, 4.8f, 7.7f);
+                    break;
+                }
+
+                default: // Crossroads platform + ramps
+                {
+                    Make(PrimitiveType.Cube, "platform", new Vector3(0f, 1.5f, 0f),
+                        new Vector3(18f, 3f, 18f), ColorFrom(0x7A6A55), Quaternion.identity);
+                    AddObstacle(0f, 0f, 18f, 18f, 3f);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float ang = i * 90f;
+                        Vector3 dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
+                        Vector3 pos = dir * 12.5f;
+                        Make(PrimitiveType.Cube, "ramp_" + i, new Vector3(pos.x, 1.325f, pos.z),
+                            new Vector3(6f, 0.6f, 9f), ColorFrom(0x8A7A63),
+                            Quaternion.Euler(0f, ang, 0f) * Quaternion.Euler(18f, 0f, 0f));
+                    }
+                    var trim = ColorFrom(0x5A4E3E);
+                    Make(PrimitiveType.Cube, "trim_n", new Vector3(0f, 2.9f, 9.1f),
+                        new Vector3(18.6f, 0.4f, 0.5f), trim, Quaternion.identity);
+                    Make(PrimitiveType.Cube, "trim_s", new Vector3(0f, 2.9f, -9.1f),
+                        new Vector3(18.6f, 0.4f, 0.5f), trim, Quaternion.identity);
+                    Make(PrimitiveType.Cube, "trim_e", new Vector3(9.1f, 2.9f, 0f),
+                        new Vector3(0.5f, 0.4f, 18.6f), trim, Quaternion.identity);
+                    Make(PrimitiveType.Cube, "trim_w", new Vector3(-9.1f, 2.9f, 0f),
+                        new Vector3(0.5f, 0.4f, 18.6f), trim, Quaternion.identity);
+                    break;
+                }
+            }
+        }
+
+        /// <summary>Seamless mottled ground texture generated per map seed
         /// (patch blobs + per-pixel grain) — no image files in the build.</summary>
-        private static Texture2D MakeGroundTexture()
+        private static Texture2D MakeGroundTexture(Style st)
         {
             const int n = 128;
             var tex = new Texture2D(n, n, TextureFormat.RGBA32, true)
@@ -398,14 +595,13 @@ namespace LastRing.Unity
                 wrapMode = TextureWrapMode.Repeat,
             };
 
-            var rng = new Prng(MapSeed ^ 0x60ADC0DEu);
-            var baseCol = (Color32)ColorFrom(0x4C6B3F);
-            var light = (Color32)ColorFrom(0x557A46);
-            var dark = (Color32)ColorFrom(0x43603A);
+            var rng = new Prng(MapSeed ^ 0x60ADC0DEu ^ (uint)st.GroundBase);
+            var baseCol = (Color32)ColorFrom(st.GroundBase);
+            var light = (Color32)ColorFrom(st.GroundLight);
+            var dark = (Color32)ColorFrom(st.GroundDark);
             var pixels = new Color32[n * n];
             for (int i = 0; i < pixels.Length; i++) pixels[i] = baseCol;
 
-            // Patch blobs.
             for (int p = 0; p < 220; p++)
             {
                 int cx = rng.Range(0, n), cy = rng.Range(0, n);
@@ -420,7 +616,6 @@ namespace LastRing.Unity
                 }
             }
 
-            // Fine grain.
             for (int i = 0; i < pixels.Length; i++)
             {
                 if (rng.NextDouble() < 0.35) continue;
@@ -502,9 +697,6 @@ namespace LastRing.Unity
                 col.enabled = false;         // leaves the physics world at once
                 Object.Destroy(col);
             }
-            // Flat/oversized visual pieces must not cast shadows: road strips
-            // produce acne at 2 cm, and cloud slabs would drop giant static
-            // blobs across the arena.
             var rend = go.GetComponent<Renderer>();
             if (rend != null)
                 rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -533,6 +725,7 @@ namespace LastRing.Unity
         {
             if (_root != null) Object.Destroy(_root.gameObject);
             _root = null;
+            _built = (MapId)255;
             Obstacles.Clear();
             Solids.Clear();
         }

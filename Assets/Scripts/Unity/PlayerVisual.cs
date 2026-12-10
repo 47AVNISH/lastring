@@ -37,6 +37,11 @@ namespace LastRing.Unity
 
         public Transform GunPivot;         // tilts with aim pitch (GameManager writes this)
 
+        /// <summary>Optic aperture centre in gun-model space (set by
+        /// RebuildGun; FPP ADS positions the viewmodel so this point lands on
+        /// the screen centre). Pistol default covers the iron-sight case.</summary>
+        public Vector3 SightLocal = new Vector3(0f, 0.1f, 0.3f);
+
         private Transform _mesh;           // container — whole soldier hides while dead
         private Transform _legL, _legR, _armL, _armR;
         private GameObject _gunModel;
@@ -87,19 +92,62 @@ namespace LastRing.Unity
             _mesh = new GameObject("mesh").transform;
             _mesh.SetParent(transform, false);
 
-            // Torso + plate carrier + backpack.
+            var dark = new Color(0.16f, 0.17f, 0.19f);      // straps, soles
+            var strapC = new Color(0.22f, 0.23f, 0.25f);
+
+            // Torso + plate carrier: base shirt, carrier vest, two front
+            // plates, back plate, and a camo accent stripe per outfit.
             var torso = AddCube(_mesh, "torso", new Vector3(0f, 1.18f, 0f),
                 new Vector3(0.52f, 0.55f, 0.30f), baseCol);
-            var vest = AddCube(_mesh, "vest", new Vector3(0f, 1.15f, 0f),
-                new Vector3(0.56f, 0.42f, 0.36f), gear);
-            AddCube(_mesh, "pack", new Vector3(0f, 1.22f, -0.26f),
-                new Vector3(0.34f, 0.40f, 0.16f), new Color(0.28f, 0.29f, 0.31f));
+            var vest = AddCube(_mesh, "vest", new Vector3(0f, 1.15f, 0.005f),
+                new Vector3(0.56f, 0.44f, 0.38f), gear);
+            AddCube(_mesh, "plateL", new Vector3(-0.13f, 1.20f, 0.20f),
+                new Vector3(0.20f, 0.28f, 0.035f), teamDark);
+            AddCube(_mesh, "plateR", new Vector3(0.13f, 1.20f, 0.20f),
+                new Vector3(0.20f, 0.28f, 0.035f), teamDark);
+            AddCube(_mesh, "plateBack", new Vector3(0f, 1.20f, -0.20f),
+                new Vector3(0.42f, 0.30f, 0.035f), teamDark);
+            AddCube(_mesh, "camoStripe", new Vector3(0f, 1.02f, 0f),
+                new Vector3(0.545f, 0.075f, 0.325f),
+                Color.Lerp(baseCol, gear, 0.65f));
+            // Shoulder pads read the team colour at a glance.
+            AddCube(_mesh, "padL", new Vector3(-0.315f, 1.40f, 0f),
+                new Vector3(0.14f, 0.12f, 0.30f), teamDark);
+            AddCube(_mesh, "padR", new Vector3(0.315f, 1.40f, 0f),
+                new Vector3(0.14f, 0.12f, 0.30f), teamDark);
 
-            // Head + team helmet.
+            // Utility belt + three pouches (mag, medical, grenade).
+            AddCube(_mesh, "belt", new Vector3(0f, 0.945f, 0f),
+                new Vector3(0.50f, 0.09f, 0.33f), strapC);
+            AddCube(_mesh, "pouchMag", new Vector3(-0.17f, 0.88f, 0.16f),
+                new Vector3(0.11f, 0.13f, 0.08f), gear);
+            AddCube(_mesh, "pouchMed", new Vector3(0.0f, 0.88f, 0.17f),
+                new Vector3(0.12f, 0.12f, 0.07f), new Color(0.75f, 0.2f, 0.18f));
+            AddCube(_mesh, "pouchGren", new Vector3(0.17f, 0.88f, 0.16f),
+                new Vector3(0.10f, 0.13f, 0.08f), gear);
+
+            // Backpack with straps + bedroll on top.
+            AddCube(_mesh, "pack", new Vector3(0f, 1.24f, -0.28f),
+                new Vector3(0.36f, 0.44f, 0.18f), new Color(0.28f, 0.29f, 0.31f));
+            AddCube(_mesh, "packRoll", new Vector3(0f, 1.49f, -0.26f),
+                new Vector3(0.30f, 0.10f, 0.14f), gear);
+            AddCube(_mesh, "strapL", new Vector3(-0.14f, 1.22f, 0.185f),
+                new Vector3(0.05f, 0.34f, 0.02f), dark);
+            AddCube(_mesh, "strapR", new Vector3(0.14f, 1.22f, 0.185f),
+                new Vector3(0.05f, 0.34f, 0.02f), dark);
+
+            // Head, visor and team helmet with a brim + NVG stub.
             var head = AddSphere(_mesh, "head", new Vector3(0f, 1.62f, 0f),
                 new Vector3(0.42f, 0.42f, 0.42f), skin);
             var helmet = AddSphere(_mesh, "helmet", new Vector3(0f, 1.67f, 0f),
                 new Vector3(0.50f, 0.36f, 0.50f), teamDark);
+            AddCube(_mesh, "helmetBrim", new Vector3(0f, 1.60f, 0.20f),
+                new Vector3(0.46f, 0.045f, 0.14f), teamDark);
+            AddCube(_mesh, "visor", new Vector3(0f, 1.60f, 0.215f),
+                new Vector3(0.30f, 0.10f, 0.03f),
+                new Color(0.10f, 0.16f, 0.20f));
+            AddCube(_mesh, "nvg", new Vector3(0f, 1.77f, 0.16f),
+                new Vector3(0.09f, 0.07f, 0.14f), dark);
 
             // Limbs hang from hip/shoulder pivots so they can swing.
             // Legs span y −0.02..0.92: feet kiss the ground (no float) and
@@ -114,6 +162,25 @@ namespace LastRing.Unity
                 new Vector3(0.15f, 0.52f, 0.16f), sleeve, -0.26f);
             _armL.localRotation = Quaternion.Euler(8f, 0f, 0f);
             _armR.localRotation = Quaternion.Euler(8f, 0f, 0f);
+
+            // Kit hung on the limbs: boots, knee pads, gloves. They are
+            // children of the limb pivots so the walk cycle carries them.
+            foreach (var leg in new[] { _legL, _legR })
+            {
+                AddCube(leg, "boot", new Vector3(0f, -0.93f, 0.045f),
+                    new Vector3(0.21f, 0.12f, 0.30f), dark);
+                AddCube(leg, "bootCuff", new Vector3(0f, -0.82f, 0f),
+                    new Vector3(0.215f, 0.10f, 0.225f), gear);
+                AddCube(leg, "kneePad", new Vector3(0f, -0.44f, 0.115f),
+                    new Vector3(0.17f, 0.14f, 0.06f), teamDark);
+            }
+            foreach (var arm in new[] { _armL, _armR })
+            {
+                AddCube(arm, "glove", new Vector3(0f, -0.55f, 0.01f),
+                    new Vector3(0.15f, 0.10f, 0.17f), dark);
+                AddCube(arm, "armBand", new Vector3(0f, -0.18f, 0f),
+                    new Vector3(0.155f, 0.07f, 0.165f), teamDark);
+            }
 
             // Gun arm: pivot tilts with aim pitch (kept public — GameManager
             // writes pitch directly on player-joined/solo frames).
@@ -225,9 +292,11 @@ namespace LastRing.Unity
             }
         }
 
-        /// <summary>Chunky primitive gun silhouette per weapon — used by the
-        /// player model and by weapon loot pickups (rarityTint tints the body
-        /// with the rarity colour so pickups read from a distance).</summary>
+        /// <summary>Designed primitive gun per weapon — receiver, handguard,
+        /// barrel, muzzle device, stock, magazine and a real optic with a
+        /// "sight" marker child (GameManager centres the FPP aim on it). Used
+        /// by the player model and by weapon loot pickups (rarityTint tints
+        /// the body with the rarity colour so pickups read at distance).</summary>
         public static GameObject BuildGunModel(WeaponId id, byte rarity,
             bool rarityTint, int finish = -1)
         {
@@ -243,79 +312,223 @@ namespace LastRing.Unity
                 steel = new Color(0.10f, 0.10f, 0.12f);
                 wood = new Color(0.34f, 0.25f, 0.16f);
             }
+            var rail = new Color(0.09f, 0.09f, 0.11f);   // picatinny rail
+            var gripC = new Color(0.13f, 0.13f, 0.15f);  // polymer grip
+            var glass = new Color(0.16f, 0.28f, 0.34f);  // optic lens
+
+            // Shared: pistol grip + trigger guard read on every long gun.
+            void Grip(float z)
+            {
+                GP(root, new Vector3(0f, -0.10f, z), new Vector3(0.055f, 0.15f, 0.085f),
+                    gripC, Quaternion.Euler(-16f, 0f, 0f));
+                GP(root, new Vector3(0f, -0.045f, z + 0.055f),
+                    new Vector3(0.05f, 0.02f, 0.07f), steel, Quaternion.identity);
+            }
+            // Muzzle device: fat brake + tip hole.
+            void Muzzle(float z)
+            {
+                GP(root, new Vector3(0f, 0f, z), new Vector3(0.062f, 0.062f, 0.10f),
+                    steel, Quaternion.identity);
+                GP(root, new Vector3(0f, 0f, z + 0.055f), new Vector3(0.034f, 0.034f, 0.03f),
+                    Color.black, Quaternion.identity);
+            }
+            // Top rail strip along the receiver.
+            void Rail(float z, float len)
+            {
+                GP(root, new Vector3(0f, 0.062f, z), new Vector3(0.045f, 0.018f, len),
+                    rail, Quaternion.identity);
+            }
+
+            // Optic: rail block, body tube, lens, rear aperture ring — and
+            // the "sight" marker exactly at the aperture centre so ADS can
+            // park the reticle on the screen centre.
+            void Optic(float z, float tubeR, float len, bool lens)
+            {
+                var sight = new GameObject("sight");
+                sight.transform.SetParent(root.transform, false);
+                float y = 0.062f + 0.018f / 2f + tubeR + 0.01f;
+                sight.transform.localPosition = new Vector3(0f, y, z);
+
+                GP(root, new Vector3(0f, 0.062f + 0.028f, z),
+                    new Vector3(0.06f, 0.04f, len * 0.5f), rail, Quaternion.identity);
+                GP(root, new Vector3(0f, y, z), new Vector3(tubeR * 2f, tubeR * 2f, len),
+                    rail, Quaternion.identity);
+                if (lens)
+                    GP(root, new Vector3(0f, y, z + len * 0.5f + 0.005f),
+                        new Vector3(tubeR * 1.7f, tubeR * 1.7f, 0.015f), glass,
+                        Quaternion.identity);
+                // Rear aperture: 4 thin cubes make a ring without a torus mesh.
+                float rr = tubeR * 0.55f, rt = 0.012f;
+                GP(root, new Vector3(0f, y + rr, z - len * 0.5f),
+                    new Vector3(rr * 2f, rt, rt), rail, Quaternion.identity);
+                GP(root, new Vector3(0f, y - rr, z - len * 0.5f),
+                    new Vector3(rr * 2f, rt, rt), rail, Quaternion.identity);
+                GP(root, new Vector3(rr, y, z - len * 0.5f),
+                    new Vector3(rt, rr * 2f, rt), rail, Quaternion.identity);
+                GP(root, new Vector3(-rr, y, z - len * 0.5f),
+                    new Vector3(rt, rr * 2f, rt), rail, Quaternion.identity);
+            }
+            // Tiny red-dot emitter visible inside the tube.
+            void Dot(float z, float y)
+            {
+                GP(root, new Vector3(0f, y, z), new Vector3(0.016f, 0.016f, 0.012f),
+                    new Color(1f, 0.15f, 0.1f), Quaternion.identity);
+            }
 
             switch (id)
             {
-                case WeaponId.Rifle: // long barrel + mag + stock + sight
-                    GP(root, new Vector3(0f, 0f, 0.20f), new Vector3(0.08f, 0.11f, 0.55f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.01f, 0.62f), new Vector3(0.05f, 0.05f, 0.34f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.11f, 0.16f), new Vector3(0.06f, 0.15f, 0.09f),
-                        accent, Quaternion.Euler(8f, 0f, 0f));
-                    GP(root, new Vector3(0f, 0f, -0.14f), new Vector3(0.07f, 0.12f, 0.20f),
-                        wood, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.08f, 0.10f), new Vector3(0.035f, 0.05f, 0.08f),
-                        accent, Quaternion.identity);
+                case WeaponId.Rifle: // full-length AR pattern: handguard, tall mag, stock
+                    GP(root, new Vector3(0f, 0f, 0.16f), new Vector3(0.075f, 0.10f, 0.44f),
+                        body, Quaternion.identity);                        // receiver
+                    GP(root, new Vector3(0f, 0.0f, 0.52f), new Vector3(0.062f, 0.07f, 0.30f),
+                        body, Quaternion.identity);                        // handguard
+                    for (int i = 0; i < 3; i++)                            // vent slots
+                        GP(root, new Vector3(0f, 0.045f, 0.44f + i * 0.085f),
+                            new Vector3(0.066f, 0.012f, 0.045f), steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.005f, 0.775f), new Vector3(0.036f, 0.036f, 0.22f),
+                        steel, Quaternion.identity);                       // barrel
+                    Muzzle(0.885f);
+                    GP(root, new Vector3(0f, -0.115f, 0.13f), new Vector3(0.052f, 0.16f, 0.085f),
+                        accent, Quaternion.Euler(9f, 0f, 0f));             // magazine
+                    GP(root, new Vector3(0f, -0.235f, 0.115f), new Vector3(0.046f, 0.075f, 0.07f),
+                        accent, Quaternion.Euler(18f, 0f, 0f));
+                    Grip(0.02f);
+                    GP(root, new Vector3(0f, -0.005f, -0.21f), new Vector3(0.06f, 0.075f, 0.26f),
+                        body, Quaternion.identity);                        // buffer tube
+                    GP(root, new Vector3(0f, -0.02f, -0.33f), new Vector3(0.07f, 0.125f, 0.20f),
+                        wood, Quaternion.identity);                        // stock
+                    GP(root, new Vector3(0f, -0.085f, -0.36f), new Vector3(0.066f, 0.045f, 0.10f),
+                        gripC, Quaternion.identity);                       // buttpad
+                    Rail(0.16f, 0.42f);
+                    Optic(0.20f, 0.028f, 0.11f, true);                     // red-dot sight
+                    Dot(0.255f, 0.062f + 0.053f);
                     break;
 
-                case WeaponId.Shotgun: // fat pump-action with wood furniture
-                    GP(root, new Vector3(0f, 0f, 0.26f), new Vector3(0.075f, 0.085f, 0.58f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0f, 0.64f), new Vector3(0.055f, 0.055f, 0.30f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.07f, 0.42f), new Vector3(0.08f, 0.07f, 0.16f),
-                        wood, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.02f, -0.10f), new Vector3(0.075f, 0.13f, 0.22f),
-                        wood, Quaternion.identity);
+                case WeaponId.Shotgun: // pump gun: fat tube, pump grip, shell carrier
+                    GP(root, new Vector3(0f, 0f, 0.22f), new Vector3(0.082f, 0.095f, 0.46f),
+                        body, Quaternion.identity);                        // receiver
+                    GP(root, new Vector3(0f, -0.028f, 0.55f), new Vector3(0.052f, 0.052f, 0.42f),
+                        steel, Quaternion.identity);                       // mag tube
+                    GP(root, new Vector3(0f, 0.02f, 0.62f), new Vector3(0.055f, 0.055f, 0.34f),
+                        steel, Quaternion.identity);                       // barrel
+                    GP(root, new Vector3(0f, -0.075f, 0.50f), new Vector3(0.075f, 0.06f, 0.16f),
+                        wood, Quaternion.Euler(0f, 0f, 0f));               // pump grip
+                    Muzzle(0.80f);
+                    GP(root, new Vector3(0f, -0.05f, 0.28f), new Vector3(0.06f, 0.05f, 0.12f),
+                        accent, Quaternion.identity);                      // shell carrier
+                    GP(root, new Vector3(0f, -0.02f, -0.06f), new Vector3(0.07f, 0.115f, 0.16f),
+                        wood, Quaternion.Euler(-10f, 0f, 0f));             // wrist/grip
+                    GP(root, new Vector3(0f, -0.01f, -0.26f), new Vector3(0.072f, 0.12f, 0.30f),
+                        wood, Quaternion.identity);                        // stock
+                    GP(root, new Vector3(0f, -0.07f, -0.38f), new Vector3(0.068f, 0.05f, 0.09f),
+                        gripC, Quaternion.identity);                       // buttpad
+                    Rail(0.16f, 0.24f);
+                    Optic(0.14f, 0.022f, 0.08f, true);                     // bead-dot sight
+                    Dot(0.185f, 0.062f + 0.043f);
                     break;
 
-                case WeaponId.Pistol: // compact slide + angled grip
-                    GP(root, new Vector3(0f, 0.02f, 0.10f), new Vector3(0.06f, 0.09f, 0.24f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.09f, 0f), new Vector3(0.055f, 0.14f, 0.09f),
-                        body, Quaternion.Euler(-14f, 0f, 0f));
-                    GP(root, new Vector3(0f, 0.07f, 0.10f), new Vector3(0.05f, 0.03f, 0.22f),
-                        accent, Quaternion.identity);
+                case WeaponId.Pistol: // slide, frame, beavertail — no optic
+                    GP(root, new Vector3(0f, 0.035f, 0.10f), new Vector3(0.058f, 0.075f, 0.26f),
+                        steel, Quaternion.identity);                       // slide
+                    for (int i = 0; i < 3; i++)                            // slide serrations
+                        GP(root, new Vector3(0f, 0.035f, -0.015f + i * 0.028f),
+                            new Vector3(0.062f, 0.06f, 0.008f), rail, Quaternion.identity);
+                    GP(root, new Vector3(0f, -0.015f, 0.10f), new Vector3(0.05f, 0.045f, 0.24f),
+                        body, Quaternion.identity);                        // frame
+                    GP(root, new Vector3(0f, 0.04f, 0.245f), new Vector3(0.03f, 0.03f, 0.03f),
+                        Color.black, Quaternion.identity);                 // bore
+                    GP(root, new Vector3(0f, -0.095f, 0.015f), new Vector3(0.052f, 0.15f, 0.085f),
+                        gripC, Quaternion.Euler(-18f, 0f, 0f));            // grip
+                    GP(root, new Vector3(0f, 0.082f, 0.215f), new Vector3(0.012f, 0.022f, 0.012f),
+                        accent, Quaternion.identity);                      // front sight
+                    GP(root, new Vector3(0f, 0.082f, -0.02f), new Vector3(0.05f, 0.02f, 0.012f),
+                        accent, Quaternion.identity);                      // rear sight
+                    {
+                        var sight = new GameObject("sight");
+                        sight.transform.SetParent(root.transform, false);
+                        sight.transform.localPosition = new Vector3(0f, 0.082f, 0.02f);
+                    }
                     break;
 
-                case WeaponId.Smg: // stubby body + tall magazine
-                    GP(root, new Vector3(0f, 0f, 0.18f), new Vector3(0.075f, 0.10f, 0.40f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.005f, 0.45f), new Vector3(0.045f, 0.045f, 0.20f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.15f, 0.14f), new Vector3(0.05f, 0.22f, 0.08f),
-                        accent, Quaternion.Euler(10f, 0f, 0f));
-                    GP(root, new Vector3(0f, 0.075f, 0.12f), new Vector3(0.05f, 0.05f, 0.10f),
-                        accent, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0f, -0.12f), new Vector3(0.05f, 0.09f, 0.16f),
-                        steel, Quaternion.identity);
+                case WeaponId.Smg: // compact PDW: short receiver, folding stock, long mag
+                    GP(root, new Vector3(0f, 0f, 0.14f), new Vector3(0.072f, 0.095f, 0.34f),
+                        body, Quaternion.identity);                        // receiver
+                    GP(root, new Vector3(0f, 0.005f, 0.38f), new Vector3(0.052f, 0.058f, 0.20f),
+                        steel, Quaternion.identity);                       // shroud
+                    GP(root, new Vector3(0f, 0.005f, 0.545f), new Vector3(0.03f, 0.03f, 0.14f),
+                        steel, Quaternion.identity);                       // barrel
+                    GP(root, new Vector3(0f, 0.005f, 0.63f), new Vector3(0.05f, 0.05f, 0.05f),
+                        rail, Quaternion.identity);                        // flash hider
+                    GP(root, new Vector3(0f, -0.145f, 0.13f), new Vector3(0.048f, 0.20f, 0.075f),
+                        accent, Quaternion.Euler(6f, 0f, 0f));             // long mag
+                    GP(root, new Vector3(0f, -0.26f, 0.11f), new Vector3(0.042f, 0.07f, 0.06f),
+                        accent, Quaternion.Euler(14f, 0f, 0f));
+                    Grip(0.0f);
+                    GP(root, new Vector3(0f, 0.01f, -0.14f), new Vector3(0.05f, 0.07f, 0.16f),
+                        steel, Quaternion.identity);                       // hinge block
+                    GP(root, new Vector3(0f, -0.02f, -0.26f), new Vector3(0.045f, 0.09f, 0.10f),
+                        steel, Quaternion.Euler(0f, 0f, 0f));              // folding brace
+                    GP(root, new Vector3(0f, -0.02f, -0.31f), new Vector3(0.055f, 0.11f, 0.045f),
+                        gripC, Quaternion.identity);                       // butt plate
+                    Rail(0.10f, 0.28f);
+                    Optic(0.13f, 0.026f, 0.10f, true);                     // compact dot
+                    Dot(0.185f, 0.062f + 0.051f);
                     break;
 
-                case WeaponId.Dmr: // long barrel + scope + wood stock
-                    GP(root, new Vector3(0f, 0f, 0.30f), new Vector3(0.07f, 0.10f, 0.62f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.01f, 0.78f), new Vector3(0.04f, 0.04f, 0.34f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.10f, 0.22f), new Vector3(0.055f, 0.055f, 0.20f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.12f, 0.20f), new Vector3(0.05f, 0.16f, 0.08f),
-                        accent, Quaternion.Euler(8f, 0f, 0f));
-                    GP(root, new Vector3(0f, 0f, -0.14f), new Vector3(0.07f, 0.12f, 0.24f),
-                        wood, Quaternion.identity);
+                case WeaponId.Dmr: // marksman: 20" profile, ACOG, cheek riser
+                    GP(root, new Vector3(0f, 0f, 0.24f), new Vector3(0.07f, 0.095f, 0.52f),
+                        body, Quaternion.identity);                        // receiver
+                    GP(root, new Vector3(0f, 0f, 0.62f), new Vector3(0.055f, 0.06f, 0.34f),
+                        body, Quaternion.identity);                        // handguard
+                    for (int i = 0; i < 4; i++)
+                        GP(root, new Vector3(0f, 0.042f, 0.55f + i * 0.075f),
+                            new Vector3(0.059f, 0.012f, 0.04f), steel, Quaternion.identity);
+                    GP(root, new Vector3(0f, 0.005f, 0.92f), new Vector3(0.032f, 0.032f, 0.34f),
+                        steel, Quaternion.identity);                       // barrel
+                    Muzzle(1.085f);
+                    GP(root, new Vector3(0f, -0.115f, 0.22f), new Vector3(0.05f, 0.15f, 0.08f),
+                        accent, Quaternion.Euler(8f, 0f, 0f));             // magazine
+                    Grip(0.06f);
+                    GP(root, new Vector3(0f, -0.015f, -0.22f), new Vector3(0.065f, 0.11f, 0.34f),
+                        wood, Quaternion.identity);                        // stock
+                    GP(root, new Vector3(0f, 0.055f, -0.22f), new Vector3(0.05f, 0.035f, 0.22f),
+                        wood, Quaternion.identity);                        // cheek riser
+                    GP(root, new Vector3(0f, -0.075f, -0.37f), new Vector3(0.062f, 0.045f, 0.09f),
+                        gripC, Quaternion.identity);
+                    Rail(0.24f, 0.50f);
+                    Optic(0.34f, 0.036f, 0.17f, true);                     // ACOG tube
+                    Dot(0.415f, 0.062f + 0.058f);
                     break;
 
-                case WeaponId.Sniper: // longest profile + big scope
-                    GP(root, new Vector3(0f, 0f, 0.36f), new Vector3(0.065f, 0.095f, 0.72f),
-                        body, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.005f, 0.92f), new Vector3(0.035f, 0.035f, 0.46f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, 0.12f, 0.26f), new Vector3(0.06f, 0.07f, 0.30f),
-                        steel, Quaternion.identity);
-                    GP(root, new Vector3(0f, -0.12f, 0.24f), new Vector3(0.05f, 0.16f, 0.08f),
-                        accent, Quaternion.Euler(8f, 0f, 0f));
-                    GP(root, new Vector3(0f, 0f, -0.18f), new Vector3(0.07f, 0.13f, 0.30f),
-                        wood, Quaternion.identity);
+                case WeaponId.Sniper: // bolt gun: heavy barrel, big scope, bipod
+                    GP(root, new Vector3(0f, 0f, 0.28f), new Vector3(0.068f, 0.09f, 0.58f),
+                        body, Quaternion.identity);                        // action
+                    GP(root, new Vector3(0f, 0.005f, 0.86f), new Vector3(0.042f, 0.042f, 0.62f),
+                        steel, Quaternion.identity);                       // heavy barrel
+                    GP(root, new Vector3(0f, 0.005f, 1.20f), new Vector3(0.055f, 0.055f, 0.07f),
+                        rail, Quaternion.identity);                        // muzzle brake
+                    GP(root, new Vector3(0f, -0.02f, 0.62f), new Vector3(0.055f, 0.05f, 0.16f),
+                        steel, Quaternion.identity);                       // bolt shroud
+                    GP(root, new Vector3(0.05f, 0.03f, 0.50f), new Vector3(0.02f, 0.02f, 0.09f),
+                        accent, Quaternion.Euler(0f, 0f, 24f));            // bolt handle
+                    GP(root, new Vector3(0f, -0.11f, 0.24f), new Vector3(0.048f, 0.10f, 0.10f),
+                        accent, Quaternion.identity);                      // magwell
+                    GP(root, new Vector3(0f, -0.075f, 0.02f), new Vector3(0.05f, 0.12f, 0.09f),
+                        gripC, Quaternion.Euler(-18f, 0f, 0f));            // grip
+                    GP(root, new Vector3(0f, -0.01f, -0.24f), new Vector3(0.07f, 0.12f, 0.42f),
+                        wood, Quaternion.identity);                        // stock
+                    GP(root, new Vector3(0f, 0.06f, -0.28f), new Vector3(0.052f, 0.035f, 0.24f),
+                        wood, Quaternion.identity);                        // cheek riser
+                    GP(root, new Vector3(0f, -0.075f, -0.44f), new Vector3(0.066f, 0.05f, 0.10f),
+                        gripC, Quaternion.identity);                       // buttpad
+                    // Bipod folded under the handguard.
+                    GP(root, new Vector3(-0.045f, -0.075f, 0.75f), new Vector3(0.016f, 0.09f, 0.016f),
+                        steel, Quaternion.Euler(0f, 0f, 28f));
+                    GP(root, new Vector3(0.045f, -0.075f, 0.75f), new Vector3(0.016f, 0.09f, 0.016f),
+                        steel, Quaternion.Euler(0f, 0f, -28f));
+                    Rail(0.28f, 0.44f);
+                    Optic(0.40f, 0.042f, 0.24f, true);                     // big scope
+                    Dot(0.50f, 0.062f + 0.064f);
                     break;
             }
             return root;
@@ -349,15 +562,23 @@ namespace LastRing.Unity
             // Cant 15° outboard on the CHILD (GameManager rewrites the pivot's
             // rotation with aim pitch every snapshot) so the barrel shows a
             // readable profile from the over-shoulder camera instead of a
-            // 4px end-on sliver.
+            // 4px end-on sliver. While aiming GameManager eases the cant to
+            // near zero so the optic lines up with the crosshair.
             _gunModel.transform.localRotation = Quaternion.Euler(0f, 15f, 0f);
 
-            float tip = Weapon == WeaponId.Pistol ? 0.5f
-                : Weapon == WeaponId.Shotgun ? 0.8f
-                : Weapon == WeaponId.Smg ? 0.58f
-                : Weapon == WeaponId.Dmr ? 0.98f
-                : Weapon == WeaponId.Sniper ? 1.18f
-                : 0.95f;
+            // Optic aperture centre in model space — GameManager centres the
+            // FPP aim picture on this marker.
+            var sight = _gunModel.transform.Find("sight");
+            SightLocal = sight != null
+                ? sight.localPosition
+                : new Vector3(0f, 0.1f, 0.3f);
+
+            float tip = Weapon == WeaponId.Pistol ? 0.28f
+                : Weapon == WeaponId.Shotgun ? 0.85f
+                : Weapon == WeaponId.Smg ? 0.66f
+                : Weapon == WeaponId.Dmr ? 1.14f
+                : Weapon == WeaponId.Sniper ? 1.24f
+                : 0.94f;
             if (_muzzle != null)
             {
                 // Follow the canted barrel: reparent under the gun model so

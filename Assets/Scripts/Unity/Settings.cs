@@ -15,6 +15,7 @@ namespace LastRing.Unity
         public static int Msaa = 2;              // 0 / 2 / 4
         public static int GyroMode;              // 0 off / 1 always / 2 ADS only
         public static float GyroSens = 1.2f;     // 0.2 .. 3.0, step 0.1
+        public static bool GyroInvert;           // escape hatch for odd sensors
 
         /// <summary>Frame-rate cap: 0 = match the display (up to 120),
         /// 1 = 60, 2 = 90, 3 = 120. Phones with a 120 Hz panel were being
@@ -35,6 +36,7 @@ namespace LastRing.Unity
             Msaa = PlayerPrefs.GetInt("set.msaa", Application.isMobilePlatform ? 2 : 4);
             GyroMode = Mathf.Clamp(PlayerPrefs.GetInt("set.gyro", 0), 0, 2);
             GyroSens = Mathf.Clamp(PlayerPrefs.GetFloat("set.gyroSens", 1.2f), 0.2f, 3.0f);
+            GyroInvert = PlayerPrefs.GetInt("set.gyroInv", 0) == 1;
             FpsCap = Mathf.Clamp(PlayerPrefs.GetInt("set.fps", 0), 0, 3);
             SkinOutfit = Mathf.Clamp(PlayerPrefs.GetInt("set.skinOutfit", 0), 0, Skins.OutfitCount - 1);
             SkinWeapon = Mathf.Clamp(PlayerPrefs.GetInt("set.skinWeapon", 0), 0, Skins.WeaponCount - 1);
@@ -51,6 +53,7 @@ namespace LastRing.Unity
             PlayerPrefs.SetInt("set.msaa", Msaa);
             PlayerPrefs.SetInt("set.gyro", GyroMode);
             PlayerPrefs.SetFloat("set.gyroSens", GyroSens);
+            PlayerPrefs.SetInt("set.gyroInv", GyroInvert ? 1 : 0);
             PlayerPrefs.SetInt("set.fps", FpsCap);
             PlayerPrefs.SetInt("set.skinOutfit", SkinOutfit);
             PlayerPrefs.SetInt("set.skinWeapon", SkinWeapon);
@@ -123,6 +126,7 @@ namespace LastRing.Unity
             InputManager.MouseSensitivity = SensMouse;
             InputManager.GyroMode = GyroMode;
             InputManager.GyroSens = GyroSens;
+            InputManager.GyroInvert = GyroInvert ? 1 : 0;
             Sfx.Volume = Volume;
             QualitySettings.shadows = Shadows ? ShadowQuality.All : ShadowQuality.Disable;
             QualitySettings.antiAliasing = Msaa;

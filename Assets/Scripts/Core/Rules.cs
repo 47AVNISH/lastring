@@ -23,7 +23,17 @@ namespace LastRing.Core
         Finished = 3,  // winner decided, back to lobby soon
     }
 
-    public enum EndReason : byte { Elimination = 0, ZoneTime = 1 }
+    /// <summary>Match ruleset. Royale is the shrinking-zone battle royale;
+    /// Tdm is a fixed-team deathmatch with instant respawns and no zone.</summary>
+    public enum MatchMode : byte { Royale = 0, Tdm = 1 }
+
+    public enum EndReason : byte
+    {
+        Elimination = 0,
+        ZoneTime = 1,
+        ScoreLimit = 2,
+        TimeLimit = 3,
+    }
 
     /// <summary>Static weapon balance table. All client/server shared.</summary>
     public static class Weapons
@@ -314,6 +324,12 @@ namespace LastRing.Core
 
         public const float MatchTimeLimit = 480f;      // 8 min → zone-time winner
 
+        // Team deathmatch: fixed teams, instant respawns, no zone or loot.
+        public const int TdmKillsToWin = 40;           // first team to 40
+        public const float TdmTimeLimit = 420f;        // 7 min hard cap
+        public const float TdmRespawnSec = 2.5f;
+        public const float TdmSpawnProtectSec = 1.5f;
+
         // Pickup spawn cadence: total pickups on map at start.
         public const int HealthPackCount = 10;
         public const int AmmoPackCount = 8;
@@ -461,7 +477,7 @@ namespace LastRing.Core
         public const float ClientSendHz = 20f;
         public const float InterpDelay = 0.12f;        // remote-player buffer
         public const float ClientTimeout = 6f;
-        public const int ProtocolVersion = 7;         // v7: classes + abilities
+        public const int ProtocolVersion = 8;         // v8: mode + map in Welcome
         public const string GameName = "LastRing";
     }
 
