@@ -36,6 +36,7 @@ namespace LastRing.Unity
         // ADS scope overlay + settings screen state
         private Texture2D _scope;
         private bool _settingsOpen;
+        private bool _lockerOpen;
 
         private void Awake()
         {
@@ -92,6 +93,10 @@ namespace LastRing.Unity
                     // the layout editor draws its own outlined copy instead.
                     if (InputManager.TouchMode && _gm.Local != null && !_gm.Paused)
                         DrawTouchControls(w, h);
+                    // Pause / view icons live in the top-right on every input
+                    // scheme (they are customisable touch controls, but the
+                    // desktop preview should still show where they are).
+                    if (_gm.Local != null && !_gm.Paused) DrawTopIcons();
 
                     // Post-match results cover the combat HUD; the scoreboard
                     // (TAB / K-D button) sits on top during live play.
@@ -112,6 +117,12 @@ namespace LastRing.Unity
                     _settingsOpen = false;
                 if (InputManager.HudEdit && _settingsOpen) _settingsOpen = false;
                 if (_settingsOpen) DrawSettings(w, h);
+
+                // Locker sits above the main menu (cosmetics are picked
+                // before queuing, so there is never a local player to update
+                // mid-match).
+                if (_lockerOpen && _gm.Mode != AppMode.Menu) _lockerOpen = false;
+                if (_lockerOpen) DrawLocker(w, h);
             }
             finally
             {
@@ -149,8 +160,9 @@ namespace LastRing.Unity
             DrawPanel(new Rect(cx - bw * 0.5f - 24, formTop - 54,
                 bw + 48, roomsBottom - (formTop - 54)), 0.55f);
 
-            // While settings is open the menu beneath is display-only.
-            GUI.enabled = !_settingsOpen;
+            // While settings or the locker is open the menu beneath is
+            // display-only.
+            GUI.enabled = !_settingsOpen && !_lockerOpen;
 
             // Name
             GUI.Label(new Rect(cx - bw * 0.5f, h * 0.30f, 110, bh), "NAME", _label);
@@ -166,10 +178,15 @@ namespace LastRing.Unity
                 "SOLO PRACTICE", _btnBig))
                 _gm.HostGame(solo: true);
 
-            // Settings (sensitivity / volume / graphics)
-            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + (bh + 8f) * 2f, bw, bh),
-                "SETTINGS", _btnBig))
+            // Settings + Locker share the third row (half width each) so a
+            // 16:9 phone canvas still fits the room list underneath.
+            if (Button(new Rect(cx - bw * 0.5f, h * 0.30f + 70f + (bh + 8f) * 2f,
+                    bw * 0.5f - 4f, bh), "SETTINGS", _btnBig))
                 _settingsOpen = true;
+
+            if (Button(new Rect(cx + 4f, h * 0.30f + 70f + (bh + 8f) * 2f,
+                    bw * 0.5f - 4f, bh), "LOCKER", _btnBig))
+                _lockerOpen = true;
 
             // Discovered rooms (fetched above for the panel sizing).
             float ry = h * 0.30f + 70f + (bh + 8f) * 3f + 14f;
@@ -548,22 +565,37 @@ namespace LastRing.Unity
             hint.fontSize = 18;
             hint.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
             GUI.Label(new Rect(0, h * 0.06f + 40f, w, 26),
-                "DRAG ANY CONTROL TO MOVE IT", hint);
+                "DRAG TO MOVE  ·  PINCH TO RESIZE", hint);
 
             if (!InputManager.TouchMode)
                 GUI.Label(new Rect(0, h * 0.06f + 66f, w, 24),
                     "touch layout preview is off - press F1", hint);
 
             var ring = new Color(1f, 0.8f, 0.25f, 0.85f);
+            var selRing = new Color(0.35f, 1f, 0.65f, 1f);
             for (int i = 0; i < HudConfig.Count; i++)
             {
                 Vector2 c = HudConfig.Pos(i);
                 float r = HudConfig.Radius(i);
-                DrawRing(c, r + 4f, ring);
+                bool sel = i == InputManager.HudEditSelected;
+                DrawRing(c, r + (sel ? 7f : 4f), sel ? selRing : ring);
+
+                // Same icon the live button uses, so the editor is unambiguous.
+                var tex = Icons.Get(HudIcon(i));
+                if (tex != null)
+                {
+                    var old = GUI.color;
+                    GUI.color = sel ? selRing : new Color(1f, 1f, 1f, 0.55f);
+                    float s = r * 1.05f;
+                    GUI.DrawTexture(new Rect(c.x - s * 0.5f, c.y - s * 0.5f, s, s),
+                        tex, ScaleMode.ScaleToFit, true);
+                    GUI.color = old;
+                }
+
                 var st = new GUIStyle(_small);
                 st.alignment = TextAnchor.MiddleCenter;
-                st.fontSize = 15;
-                st.normal.textColor = new Color(1f, 1f, 1f, 0.9f);
+                st.fontSize = 14;
+                st.normal.textColor = sel ? selRing : new Color(1f, 1f, 1f, 0.9f);
                 GUI.Label(new Rect(c.x - 80, c.y + r + 2, 160, 22), HudConfig.Name(i), st);
             }
 
@@ -571,6 +603,46 @@ namespace LastRing.Unity
             GUI.Label(HudLayout.EditResetRect, "RESET", _btnBig);
             DrawPanel(HudLayout.EditDoneRect, 0.6f);
             GUI.Label(HudLayout.EditDoneRect, "DONE", _btnBig);
+
+            // Size stepper: the same drags select which control it acts on,
+            // and the label names it so there is no guessing.
+            DrawPanel(HudLayout.EditMinusRect, 0.6f);
+            GUI.Label(HudLayout.EditMinusRect, "-", _btnBig);
+            DrawPanel(HudLayout.EditPlusRect, 0.6f);
+            GUI.Label(HudLayout.EditPlusRect, "+", _btnBig);
+
+            int sel2 = InputManager.HudEditSelected;
+            string size = sel2 >= 0
+                ? HudConfig.Name(sel2) + "  " +
+                  Mathf.RoundToInt(HudConfig.Scale(sel2) * 100f) + "%"
+                : "TAP A CONTROL";
+            var sz = new GUIStyle(_small);
+            sz.alignment = TextAnchor.MiddleLeft;
+            sz.fontSize = 18;
+            sz.normal.textColor = new Color(1f, 1f, 1f, 0.85f);
+            GUI.Label(new Rect(144f, HudLayout.EditMinusRect.y, 260f, 48f), size, sz);
+        }
+
+        /// <summary>Icon shown for each editable control (shared by the live
+        /// cluster and the layout editor).</summary>
+        private static Icons.Kind HudIcon(int i)
+        {
+            switch ((HudCtrl)i)
+            {
+                case HudCtrl.Fire: return Icons.Kind.Fire;
+                case HudCtrl.Jump: return Icons.Kind.Jump;
+                case HudCtrl.Reload: return Icons.Kind.Reload;
+                case HudCtrl.Switch: return Icons.Kind.Swap;
+                case HudCtrl.Grenade: return Icons.Kind.Grenade;
+                case HudCtrl.Medkit: return Icons.Kind.Medkit;
+                case HudCtrl.Revive: return Icons.Kind.Revive;
+                case HudCtrl.Enter: return Icons.Kind.Enter;
+                case HudCtrl.Ability: return Icons.Kind.Ability;
+                case HudCtrl.Aim: return Icons.Kind.Aim;
+                case HudCtrl.Score: return Icons.Kind.Score;
+                case HudCtrl.Pause: return Icons.Kind.Pause;
+                default: return Icons.Kind.View;
+            }
         }
 
         /// <summary>Hollow circle drawn as a dotted outline (uses the shared
@@ -593,8 +665,11 @@ namespace LastRing.Unity
             Dim(0.74f);
             GUI.Label(new Rect(0, h * 0.06f, w, 52), "SETTINGS", _title);
 
-            float x = w * 0.5f - 270f, y = h * 0.19f;
-            const float rowW = 540f, rowH = 46f, gap = 6f;
+            float x = w * 0.5f - 270f, y = h * 0.16f;
+            const float rowW = 540f, gap = 6f;
+            const int rows = 8;
+            // Fit all eight rows (plus BACK) on a 16:9 phone canvas too.
+            float rowH = Mathf.Clamp((h * 0.72f - gap * (rows - 1)) / rows, 34f, 46f);
 
             StepRow(new Rect(x, y, rowW, rowH), "TOUCH SENSITIVITY",
                 ref Settings.SensTouch, 0.05f, 0.35f, 0.02f, "0.00");
@@ -613,6 +688,9 @@ namespace LastRing.Unity
             y += rowH + gap;
             ToggleRow(new Rect(x, y, rowW, rowH), "SHADOWS", ref Settings.Shadows);
             y += rowH + gap;
+            CycleRow(new Rect(x, y, rowW, rowH), "FRAME RATE",
+                ref Settings.FpsCap, _fpsLabels);
+            y += rowH + gap;
             CycleRow(new Rect(x, y, rowW, rowH), "ANTI-ALIASING", ref Settings.Msaa);
             y += rowH + gap + 10f;
 
@@ -624,6 +702,7 @@ namespace LastRing.Unity
         }
 
         private static readonly string[] _gyroLabels = { "OFF", "ALWAYS", "ADS ONLY" };
+        private static readonly string[] _fpsLabels = { "AUTO", "60", "90", "120" };
 
         /// <summary>Label + value + [−][+] stepper row; changes save and
         /// apply immediately (same code path for touch and mouse).</summary>
@@ -677,7 +756,100 @@ namespace LastRing.Unity
             }
         }
 
-        /* ================= results + scoreboard ================= */
+        /* ================= locker (cosmetics) ================= */
+
+        /// <summary>Outfit / gun finish / vehicle paint picker. Every swatch
+        /// is drawn from the same palettes the world uses, so what the player
+        /// picks here is exactly what the models wear.</summary>
+        private void DrawLocker(float w, float h)
+        {
+            Dim(0.88f);
+            GUI.Label(new Rect(0, h * 0.045f, w, 56), "LOCKER", _title);
+            var hint = new GUIStyle(_small);
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.fontSize = 16;
+            hint.normal.textColor = new Color(1f, 1f, 1f, 0.6f);
+            GUI.Label(new Rect(0, h * 0.045f + 46f, w, 24),
+                "TAKES EFFECT NEXT MATCH  ·  SAVED AUTOMATICALLY", hint);
+
+            float x = w * 0.5f - 330f;
+            float y = h * 0.17f;
+
+            LockerRow(x, y, "CHARACTER", Skins.OutfitNames,
+                ref Settings.SkinOutfit, i =>
+                {
+                    Skins.Outfit(Team.Alpha, i, out var torso, out var helmet,
+                        out var vest, out _, out _);
+                    return new[] { torso, helmet, vest };
+                });
+            y += 122f;
+
+            LockerRow(x, y, "WEAPON FINISH", Skins.WeaponNames,
+                ref Settings.SkinWeapon, i =>
+                {
+                    Skins.Weapon(i, out var body, out var metal, out var wood);
+                    return new[] { body, metal, wood };
+                });
+            y += 122f;
+
+            LockerRow(x, y, "VEHICLE PAINT", Skins.VehicleNames,
+                ref Settings.SkinVehicle, i =>
+                {
+                    Skins.Vehicle(i, out var body, out var trim);
+                    return new[] { body, trim, body * 1.25f };
+                });
+            y += 118f;
+
+            if (Button(new Rect(w * 0.5f - 130, y, 260, 52), "BACK", _btnBig))
+            {
+                Settings.Save();
+                _lockerOpen = false;
+                Sfx.Play("click", 0.6f);
+            }
+        }
+
+        private void LockerRow(float x, float y, string title, string[] names,
+            ref int sel, System.Func<int, Color[]> swatch)
+        {
+            GUI.Label(new Rect(x, y, 220, 34), title, _label);
+
+            const float sw = 96f, gap = 10f, top = 40f, sh = 64f;
+            for (int i = 0; i < names.Length && i < 6; i++)
+            {
+                var r = new Rect(x + i * (sw + gap), y + top, sw, sh);
+                bool chosen = i == sel;
+                DrawPanel(r, chosen ? 0.95f : 0.55f);
+
+                var cols = swatch(i);
+                float bandW = r.width / cols.Length;
+                for (int b = 0; b < cols.Length; b++)
+                    DrawRect(new Rect(r.x + b * bandW + 2f, r.y + 2f,
+                        bandW - 4f, r.height * 0.56f), cols[b]);
+
+                var st = new GUIStyle(_small);
+                st.alignment = TextAnchor.MiddleCenter;
+                st.fontSize = 13;
+                st.normal.textColor = chosen ? Accent : new Color(1f, 1f, 1f, 0.75f);
+                GUI.Label(new Rect(r.x, r.y + r.height * 0.58f, r.width,
+                    r.height * 0.40f), names[i], st);
+
+                if (chosen)
+                {
+                    var c = Accent;
+                    DrawRect(new Rect(r.x, r.y, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.yMax - 3f, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.y, 3f, r.height), c);
+                    DrawRect(new Rect(r.xMax - 3f, r.y, 3f, r.height), c);
+                }
+
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none))
+                {
+                    sel = i;
+                    Settings.Save();
+                    Sfx.Play("click", 0.6f);
+                }
+            }
+        }
 
         /* ================= combat HUD ================= */
 
@@ -723,20 +895,45 @@ namespace LastRing.Unity
 
                 if (local.Aiming)
                 {
-                    // ADS: replace the reticle with the scope lens — the
-                    // crosshair inside it only shows on a hit.
-                    if (_scope != null)
+                    // Only the sniper gets a true scope (CODM-style full
+                    // screen lens). Rifles/SMGs/DMRs keep an over-the-
+                    // shoulder zoom with a tight crosshair — the old build
+                    // drew the black square scope for EVERY gun, which
+                    // covered half the screen and framed the player's own
+                    // helmet in the lens.
+                    bool scoped = local.DisplayWeapon == WeaponId.Sniper;
+                    if (scoped && _scope != null)
                     {
-                        float s = Mathf.Min(w, h) * 0.62f;
+                        float s = Mathf.Min(w, h) * 0.86f;
+                        var black = new Color(0f, 0f, 0f, 0.985f);
+                        // Fill everything outside the lens square, then let
+                        // the scope texture's own surround round it off.
+                        DrawRect(new Rect(0, 0, w, cy - s * 0.5f), black);
+                        DrawRect(new Rect(0, cy + s * 0.5f, w, h - (cy + s * 0.5f)), black);
+                        DrawRect(new Rect(0, cy - s * 0.5f, cx - s * 0.5f, s), black);
+                        DrawRect(new Rect(cx + s * 0.5f, cy - s * 0.5f,
+                            w - (cx + s * 0.5f), s), black);
+
                         var old = GUI.color;
                         GUI.color = Color.white;
                         GUI.DrawTexture(new Rect(cx - s * 0.5f, cy - s * 0.5f, s, s), _scope);
                         GUI.color = old;
+
+                        // Range ticks down the lens centre.
+                        var tick = new Color(1f, 1f, 1f, 0.55f);
+                        for (int i = 1; i <= 3; i++)
+                            DrawRect(new Rect(cx - 9f, cy + 26f + i * 20f, 18f, 2f), tick);
                     }
                     else
                     {
-                        DrawRect(new Rect(cx - 1.5f, cy - 10f, 3f, 20f), Color.white);
-                        DrawRect(new Rect(cx - 10f, cy - 1.5f, 20f, 3f), Color.white);
+                        // ADS crosshair: short arms + centre dot, tighter
+                        // than hipfire so the zoom reads as precision.
+                        var c = new Color(1f, 1f, 1f, 0.92f);
+                        DrawRect(new Rect(cx - 1f, cy - 9f, 2f, 6f), c);
+                        DrawRect(new Rect(cx - 1f, cy + 3f, 2f, 6f), c);
+                        DrawRect(new Rect(cx - 9f, cy - 1f, 6f, 2f), c);
+                        DrawRect(new Rect(cx + 3f, cy - 1f, 6f, 2f), c);
+                        DrawRect(new Rect(cx - 2f, cy - 2f, 4f, 4f), c);
                     }
                 }
                 else
@@ -1078,13 +1275,9 @@ namespace LastRing.Unity
                 GUI.Label(new Rect(0, h * 0.34f, w, 220), _gm.BannerText, bs);
             }
 
-            // Pause + TPP/FPP buttons (top-right). Drawn only — the taps are
-            // routed through InputManager (HudLayout.PauseRect/FppRect stay
-            // hit-tested there), because an IMGUI button can never receive a
-            // phone tap while the desktop cursor lock pins the emulated mouse
-            // to the screen centre. Labels keep the exact same look.
-            GUI.Label(new Rect(w - 76, 12, 60, 44), "II", _btn);
-            GUI.Label(new Rect(w - 152, 12, 68, 44), _gm.Fpp ? "TPP" : "FPP", _btn);
+            // Pause + TPP/FPP are drawn with the rest of the touch cluster
+            // (DrawTouchControls) so they can be moved and resized like
+            // every other control; their taps are hit-tested in InputManager.
         }
 
         private float ModeReloadLeft(LocalPlayer p)
@@ -1238,7 +1431,8 @@ namespace LastRing.Unity
 
         private void DrawTouchControls(float w, float h)
         {
-            var dim = new Color(1f, 1f, 1f, 0.35f);
+            var iconCol = new Color(1f, 1f, 1f, 0.9f);
+            var iconDim = new Color(1f, 1f, 1f, 0.42f);
 
             // Movement stick
             Vector2 origin = InputManager.MoveActive
@@ -1251,66 +1445,115 @@ namespace LastRing.Unity
                 ? new Color(1f, 1f, 1f, 0.22f) : new Color(1f, 1f, 1f, 0.12f));
             DrawCircle(knob, HudLayout.MoveRadius * 0.42f, new Color(1f, 1f, 1f, 0.35f));
 
-            DrawCircleButton(HudLayout.FirePos, HudLayout.FireR, "FIRE",
-                new Color(1f, 0.35f, 0.3f, 0.5f), dim);
-            DrawCircleButton(HudLayout.JumpPos, HudLayout.JumpR, "JUMP",
-                new Color(0.4f, 0.7f, 1f, 0.4f), dim);
-            DrawCircleButton(HudLayout.ReloadPos, HudLayout.ReloadR, "R",
-                new Color(1f, 0.85f, 0.3f, 0.4f), dim);
-            DrawCircleButton(HudLayout.SwitchPos, HudLayout.SwitchR, "SWAP",
-                new Color(0.6f, 1f, 0.6f, 0.4f), dim);
+            DrawIconButton(HudLayout.FirePos, HudLayout.FireR, Icons.Kind.Fire,
+                new Color(1f, 0.35f, 0.3f, 0.5f), iconCol);
+            DrawIconButton(HudLayout.JumpPos, HudLayout.JumpR, Icons.Kind.Jump,
+                new Color(0.4f, 0.7f, 1f, 0.4f), iconCol);
+            DrawIconButton(HudLayout.ReloadPos, HudLayout.ReloadR, Icons.Kind.Reload,
+                new Color(1f, 0.85f, 0.3f, 0.4f), iconCol);
+            DrawIconButton(HudLayout.SwitchPos, HudLayout.SwitchR, Icons.Kind.Swap,
+                new Color(0.6f, 1f, 0.6f, 0.4f), iconCol);
 
             var local = _gm.Local;
             int nades = local != null ? local.DisplayGrenades : 0;
             int kits = local != null ? local.DisplayMedkits : 0;
-            DrawCircleButton(HudLayout.GrenadePos, HudLayout.GrenadeR,
-                nades > 0 ? "G " + nades : "G",
-                new Color(0.4f, 0.9f, 0.4f, nades > 0 ? 0.45f : 0.2f), dim);
-            DrawCircleButton(HudLayout.MedkitPos, HudLayout.MedkitR,
-                kits > 0 ? "M " + kits : "M",
-                new Color(1f, 0.5f, 0.55f, kits > 0 ? 0.45f : 0.2f), dim);
+            DrawIconButton(HudLayout.GrenadePos, HudLayout.GrenadeR,
+                Icons.Kind.Grenade,
+                new Color(0.4f, 0.9f, 0.4f, nades > 0 ? 0.45f : 0.2f),
+                nades > 0 ? iconCol : iconDim,
+                nades > 0 ? nades.ToString() : null);
+            DrawIconButton(HudLayout.MedkitPos, HudLayout.MedkitR,
+                Icons.Kind.Medkit,
+                new Color(1f, 0.5f, 0.55f, kits > 0 ? 0.45f : 0.2f),
+                kits > 0 ? iconCol : iconDim,
+                kits > 0 ? kits.ToString() : null);
 
-            // Class ability — label switches between the short ability name
-            // (ready), the cooldown seconds, and glows while active.
+            // Class ability — bolt icon; the cooldown seconds take the icon's
+            // place while it recharges, so the button is never a plain blob.
             float abCd = local != null ? local.DisplayAbilityCd : 0f;
             bool abOn = local != null && local.DisplayAbilityT > 0f;
-            int abCls = local != null
-                ? Mathf.Min(local.DisplayClass, Rules.ClassCount - 1) : 0;
-            string abLabel = abCd > 0f
-                ? Mathf.CeilToInt(abCd).ToString()
-                : Rules.Classes[abCls].Short;
-            DrawCircleButton(HudLayout.AbilityPos, HudLayout.AbilityR, abLabel,
-                abOn ? new Color(1f, 0.75f, 0.25f, 0.6f)
-                     : new Color(0.3f, 0.95f, 0.95f,
-                         abCd > 0f ? 0.25f : 0.5f), dim);
+            Color abFill = abOn ? new Color(1f, 0.75f, 0.25f, 0.6f)
+                : new Color(0.3f, 0.95f, 0.95f, abCd > 0f ? 0.25f : 0.5f);
+            if (abCd > 0f)
+                DrawCircleButton(HudLayout.AbilityPos, HudLayout.AbilityR,
+                    Mathf.CeilToInt(abCd).ToString(), abFill,
+                    abCd > 0f ? iconDim : iconCol);
+            else
+                DrawIconButton(HudLayout.AbilityPos, HudLayout.AbilityR,
+                    Icons.Kind.Ability, abFill, iconCol);
 
             // ADS toggle — glows while the aim is locked on.
             bool aiming = local != null && local.Aiming;
-            DrawCircleButton(HudLayout.AimPos, HudLayout.AimR, "ADS",
-                new Color(1f, 0.85f, 0.35f, aiming ? 0.6f : 0.4f), dim);
+            DrawIconButton(HudLayout.AimPos, HudLayout.AimR, Icons.Kind.Aim,
+                new Color(1f, 0.85f, 0.35f, aiming ? 0.6f : 0.4f),
+                aiming ? new Color(1f, 0.95f, 0.6f, 1f) : iconCol);
 
-            // Scoreboard toggle (K/D) — top of the right cluster.
-            DrawCircleButton(HudLayout.ScorePos, 30f, "K/D",
-                new Color(0.6f, 0.7f, 0.9f, InputManager.ScoreToggle ? 0.6f : 0.35f), dim);
+            // Scoreboard toggle — top of the right cluster.
+            DrawIconButton(HudLayout.ScorePos, HudLayout.ScoreR, Icons.Kind.Score,
+                new Color(0.6f, 0.7f, 0.9f, InputManager.ScoreToggle ? 0.6f : 0.35f),
+                iconCol);
+
+            // Pause + view toggle (top-right by default, fully movable).
+            // Drawn by DrawTopIcons for every input scheme.
 
             // Contextual REVIVE button — only while a teammate needs pickup
             // (or while I'm channeling, so the stop action stays reachable).
             bool reviving = local != null && local.DisplayReviveTargetId >= 0;
             if (reviving || _gm.ReviveTargetHint >= 0)
-                DrawCircleButton(HudLayout.RevivePos, HudLayout.ReviveR,
-                    reviving ? "..." : "REVIVE",
-                    new Color(0.35f, 0.95f, 0.5f, reviving ? 0.6f : 0.5f), dim);
+                DrawIconButton(HudLayout.RevivePos, HudLayout.ReviveR,
+                    Icons.Kind.Revive,
+                    new Color(0.35f, 0.95f, 0.5f, reviving ? 0.6f : 0.5f), iconCol);
 
             // Contextual ENTER/EXIT button — mountable hull nearby, or exit
             // while driving.
             bool driving = _gm.DrivingVehicle >= 0;
             if (driving || _gm.EnterHintVehicle >= 0)
-                DrawCircleButton(HudLayout.EnterPos, HudLayout.EnterR,
-                    driving ? "EXIT" : "ENTER",
+                DrawIconButton(HudLayout.EnterPos, HudLayout.EnterR,
+                    Icons.Kind.Enter,
                     driving ? new Color(1f, 0.55f, 0.3f, 0.55f)
-                            : new Color(0.45f, 0.8f, 1f, 0.5f), dim);
+                            : new Color(0.45f, 0.8f, 1f, 0.5f), iconCol);
         }
 
+        /// <summary>Pause + TPP/FPP icons. On phones these are ordinary
+        /// HudConfig controls (move/resize in the editor, taps hit-tested in
+        /// InputManager); on desktop the same positions are shown and the
+        /// keyboard (ESC / V) does the work.</summary>
+        private void DrawTopIcons()
+        {
+            DrawIconButton(HudLayout.PausePos, HudLayout.PauseR, Icons.Kind.Pause,
+                new Color(0.1f, 0.13f, 0.18f, 0.7f), new Color(1f, 1f, 1f, 0.9f));
+            DrawIconButton(HudLayout.FppPos, HudLayout.FppR, Icons.Kind.View,
+                new Color(0.1f, 0.13f, 0.18f, 0.7f),
+                _gm.Fpp ? new Color(0.55f, 0.9f, 1f) : new Color(1f, 1f, 1f, 0.9f));
+        }
+
+        /// <summary>Circular button with a procedural icon (no text).</summary>
+        private void DrawIconButton(Vector2 c, float r, Icons.Kind icon,
+            Color fill, Color iconColor, string badge = null)
+        {
+            DrawCircle(c, r, fill);
+            var tex = Icons.Get(icon);
+            if (tex != null)
+            {
+                var old = GUI.color;
+                GUI.color = iconColor;
+                float s = r * 1.02f;
+                GUI.DrawTexture(new Rect(c.x - s * 0.5f, c.y - s * 0.5f, s, s),
+                    tex, ScaleMode.ScaleToFit, true);
+                GUI.color = old;
+            }
+            if (!string.IsNullOrEmpty(badge))
+            {
+                var st = new GUIStyle(_small);
+                st.fontSize = Mathf.RoundToInt(r * 0.42f);
+                st.alignment = TextAnchor.MiddleCenter;
+                st.normal.textColor = iconColor;
+                GUI.Label(new Rect(c.x + r * 0.30f, c.y + r * 0.24f,
+                    r * 0.9f, r * 0.6f), badge, st);
+            }
+        }
+
+        /// <summary>Circular button with a short text label (cooldowns, etc.).</summary>
         private void DrawCircleButton(Vector2 c, float r, string text, Color fill, Color textColor)
         {
             DrawCircle(c, r, fill);

@@ -17,20 +17,29 @@ namespace LastRing.Unity
         Ability = 8,
         Aim = 9,
         Score = 10,
+        Pause = 11,
+        Fpp = 12,
     }
 
     /// <summary>Player-customisable touch layout (CODM/PUBGM style): every
     /// button's centre is stored as a fraction of the safe canvas, so a
     /// layout authored on one phone/resolution lands in the same relative
-    /// spot on another. Defaults are the hand-tuned positions this build
-    /// shipped with; only a control the player actually dragged is saved.
+    /// spot on another. Size is stored per control as a multiplier of the
+    /// shipped radius. Only a control the player actually changed is saved,
+    /// so existing installs keep the shipped layout.
     ///
-    /// The radii stay fixed — moving a button changes its anchor, not its
-    /// reach — which keeps the hit-test and the drawing in lockstep.
-    /// Existing installs have no "hud." keys, so they keep the defaults.</summary>
+    /// Radius() is the single source of truth: drawing, hit-testing and the
+    /// editor rings all read it, so a resized button can never draw at one
+    /// size and accept taps at another.</summary>
     public static class HudConfig
     {
-        public static int Count => 11;
+        public static int Count => 13;
+
+        // Kept modest: below 60% a control gets fiddly to hit, above 180% it
+        // swallows neighbouring buttons on a phone canvas.
+        public const float MinScale = 0.6f;
+        public const float MaxScale = 1.8f;
+        public const float ScaleStep = 0.1f;
 
         /// <summary>Number of controls the player has actually moved (shown
         /// in the diag header so a device log proves the layout was saved).</summary>
@@ -41,6 +50,19 @@ namespace LastRing.Unity
                 EnsureLoaded();
                 int n = 0;
                 for (int i = 0; i < Count; i++) if (_custom[i]) n++;
+                return n;
+            }
+        }
+
+        /// <summary>Number of controls the player has resized (diag header,
+        /// so a device log proves size changes persisted too).</summary>
+        public static int SizeCount
+        {
+            get
+            {
+                EnsureLoaded();
+                int n = 0;
+                for (int i = 0; i < Count; i++) if (_resized[i]) n++;
                 return n;
             }
         }
@@ -60,32 +82,48 @@ namespace LastRing.Unity
             new Vector2(-485f,  -55f),  // Ability
             new Vector2(-620f, -140f),  // Aim
             new Vector2( -74f,  148f),  // Score: from top-right
+            new Vector2( -46f,   34f),  // Pause: from top-right
+            new Vector2(-118f,   34f),  // TPP/FPP: from top-right
         };
 
         private static readonly float[] Rad =
         {
-            76f, 52f, 48f, 48f, 48f, 48f, 54f, 54f, 50f, 54f, 34f
+            76f, 52f, 48f, 48f, 48f, 48f, 54f, 54f, 50f, 54f, 34f, 30f, 34f
         };
 
         private static readonly string[] Label =
         {
             "FIRE", "JUMP", "RELOAD", "SWAP", "GRENADE", "MEDKIT",
-            "REVIVE", "ENTER", "ABILITY", "ADS", "K/D"
+            "REVIVE", "ENTER", "ABILITY", "ADS", "K/D", "PAUSE", "VIEW"
         };
+
+        /// <summary>Controls anchored to the TOP-right (GUI y grows down);
+        /// every other control hangs off the bottom-right corner.</summary>
+        private static bool TopAnchored(int i) =>
+            i == (int)HudCtrl.Score || i == (int)HudCtrl.Pause || i == (int)HudCtrl.Fpp;
 
         private static readonly Vector2[] _pos = new Vector2[Count];
         private static readonly bool[] _custom = new bool[Count];
+        private static readonly float[] _scale = new float[Count];
+        private static readonly bool[] _resized = new bool[Count];
         private static bool _loaded;
 
-        public static float Radius(int i) => Rad[i];
+        public static float Radius(int i) => Rad[i] * Scale(i);
         public static string Name(int i) => Label[i];
+
+        /// <summary>Size multiplier for a control (1 = shipped radius).</summary>
+        public static float Scale(int i)
+        {
+            EnsureLoaded();
+            return _scale[i] <= 0f ? 1f : _scale[i];
+        }
 
         /// <summary>Default centre in GUI units for the current canvas.</summary>
         public static Vector2 Default(int i)
         {
-            // Score is anchored to the TOP-right (GUI y grows down), every
-            // other control to the bottom-right.
-            return i == (int)HudCtrl.Score
+            // Score/Pause/View are anchored to the TOP-right (GUI y grows
+            // down), every other control to the bottom-right.
+            return TopAnchored(i)
                 ? new Vector2(HudLayout.W + Off[i].x, Off[i].y)
                 : new Vector2(HudLayout.W + Off[i].x, HudLayout.H + Off[i].y);
         }
@@ -101,12 +139,24 @@ namespace LastRing.Unity
         public static void SetPos(int i, Vector2 gui)
         {
             EnsureLoaded();
-            float m = Rad[i] + 6f;
+            float m = Radius(i) + 6f;
             gui.x = Mathf.Clamp(gui.x, m, Mathf.Max(m, HudLayout.W - m));
             gui.y = Mathf.Clamp(gui.y, m, Mathf.Max(m, HudLayout.H - m));
             _pos[i] = new Vector2(gui.x / Mathf.Max(1f, HudLayout.W),
                                  gui.y / Mathf.Max(1f, HudLayout.H));
             _custom[i] = true;
+        }
+
+        /// <summary>Resize a control. The anchored position is re-clamped so
+        /// a button grown near an edge slides inward instead of hanging off
+        /// the canvas; shrinking leaves the anchor alone.</summary>
+        public static void SetScale(int i, float s)
+        {
+            EnsureLoaded();
+            float old = Radius(i);
+            _scale[i] = Mathf.Clamp(s, MinScale, MaxScale);
+            _resized[i] = true;
+            if (Radius(i) > old) SetPos(i, Pos(i));
         }
 
         /// <summary>Which control is under a GUI point (nearest that contains
@@ -117,7 +167,10 @@ namespace LastRing.Unity
             float bestD = float.MaxValue;
             for (int i = 0; i < Count; i++)
             {
-                float r = Rad[i] + 22f;   // a little slop for fat fingers
+                // Small circular controls (pause/view/K-D) sit close together,
+                // so their pick-up radius needs less slop or the neighbour
+                // steals the tap.
+                float r = Radius(i) + (Radius(i) < 40f ? 10f : 22f);
                 float d = (gui - Pos(i)).sqrMagnitude;
                 if (d <= r * r && d < bestD) { bestD = d; best = i; }
             }
@@ -128,9 +181,12 @@ namespace LastRing.Unity
         {
             for (int i = 0; i < Count; i++)
             {
-                if (!_custom[i]) continue;
-                PlayerPrefs.SetFloat("hud." + i + ".x", _pos[i].x);
-                PlayerPrefs.SetFloat("hud." + i + ".y", _pos[i].y);
+                if (_custom[i])
+                {
+                    PlayerPrefs.SetFloat("hud." + i + ".x", _pos[i].x);
+                    PlayerPrefs.SetFloat("hud." + i + ".y", _pos[i].y);
+                }
+                if (_resized[i]) PlayerPrefs.SetFloat("hud." + i + ".s", _scale[i]);
             }
             PlayerPrefs.Save();
         }
@@ -140,9 +196,12 @@ namespace LastRing.Unity
             for (int i = 0; i < Count; i++)
             {
                 _custom[i] = false;
+                _resized[i] = false;
                 _pos[i] = Vector2.zero;
+                _scale[i] = 0f;
                 PlayerPrefs.DeleteKey("hud." + i + ".x");
                 PlayerPrefs.DeleteKey("hud." + i + ".y");
+                PlayerPrefs.DeleteKey("hud." + i + ".s");
             }
             PlayerPrefs.Save();
         }
@@ -159,6 +218,12 @@ namespace LastRing.Unity
                 {
                     _pos[i] = new Vector2(Mathf.Clamp01(x), Mathf.Clamp01(y));
                     _custom[i] = true;
+                }
+                float s = PlayerPrefs.GetFloat("hud." + i + ".s", -9999f);
+                if (s > -9000f)
+                {
+                    _scale[i] = Mathf.Clamp(s, MinScale, MaxScale);
+                    _resized[i] = true;
                 }
             }
         }

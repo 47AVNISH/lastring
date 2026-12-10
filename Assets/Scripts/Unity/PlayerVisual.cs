@@ -33,6 +33,7 @@ namespace LastRing.Unity
         public byte ClassId;            // PlayerClass (v7, from snapshots)
         public float AbilityCd;         // seconds of cooldown left
         public float AbilityT;          // seconds of active effect left
+        public int Outfit;              // cosmetic palette index (Skins)
 
         public Transform GunPivot;         // tilts with aim pitch (GameManager writes this)
 
@@ -61,7 +62,8 @@ namespace LastRing.Unity
         }
         private readonly List<Snap> _snaps = new List<Snap>();
 
-        public static PlayerVisual Create(int id, string name, Team team, bool isLocal, Transform root)
+        public static PlayerVisual Create(int id, string name, Team team,
+            bool isLocal, Transform root, int outfit = -1)
         {
             var go = new GameObject(isLocal ? "PlayerLocal" : "Player_" + id);
             go.transform.SetParent(root, false);
@@ -70,20 +72,16 @@ namespace LastRing.Unity
             v.PlayerName = name;
             v.Team = team;
             v.IsLocal = isLocal;
+            v.Outfit = outfit >= 0 ? outfit : Skins.DeriveOutfit(id, team);
             v.BuildMesh();
             return v;
         }
 
         private void BuildMesh()
         {
-            var baseCol = Team == Team.Alpha
-                ? new Color(0.25f, 0.5f, 0.95f)
-                : new Color(0.95f, 0.32f, 0.28f);
-            if (IsLocal) baseCol = Color.Lerp(baseCol, Color.white, 0.25f);
-            Color teamDark = baseCol * 0.55f;
-            Color sleeve = baseCol * 0.8f;
-            var pants = new Color(0.20f, 0.22f, 0.26f);
-            var gear = new Color(0.16f, 0.17f, 0.19f);
+            Skins.Outfit(Team, Outfit, out Color baseCol, out Color teamDark,
+                out Color gear, out Color sleeve, out Color pants);
+            if (IsLocal) baseCol = Color.Lerp(baseCol, Color.white, 0.12f);
             var skin = new Color(0.87f, 0.66f, 0.52f);
 
             _mesh = new GameObject("mesh").transform;
@@ -230,15 +228,21 @@ namespace LastRing.Unity
         /// <summary>Chunky primitive gun silhouette per weapon — used by the
         /// player model and by weapon loot pickups (rarityTint tints the body
         /// with the rarity colour so pickups read from a distance).</summary>
-        public static GameObject BuildGunModel(WeaponId id, byte rarity, bool rarityTint)
+        public static GameObject BuildGunModel(WeaponId id, byte rarity,
+            bool rarityTint, int finish = -1)
         {
             var root = new GameObject("gun_" + id);
             var accent = RarityAccent((Rarity)rarity);
-            var body = rarityTint
-                ? Color.Lerp(new Color(0.18f, 0.19f, 0.21f), accent, 0.7f)
-                : new Color(0.15f, 0.15f, 0.17f);
-            var steel = new Color(0.10f, 0.10f, 0.12f);
-            var wood = new Color(0.34f, 0.25f, 0.16f);
+            Skins.Weapon(finish < 0 ? 0 : finish,
+                out Color body, out Color steel, out Color wood);
+            if (finish < 0)
+            {
+                body = rarityTint
+                    ? Color.Lerp(new Color(0.18f, 0.19f, 0.21f), accent, 0.7f)
+                    : new Color(0.15f, 0.15f, 0.17f);
+                steel = new Color(0.10f, 0.10f, 0.12f);
+                wood = new Color(0.34f, 0.25f, 0.16f);
+            }
 
             switch (id)
             {
@@ -338,7 +342,8 @@ namespace LastRing.Unity
             _builtRarity = WeaponRarity;
             if (Weapon == WeaponId.None || GunPivot == null) return;
 
-            _gunModel = BuildGunModel(Weapon, WeaponRarity, rarityTint: false);
+            _gunModel = BuildGunModel(Weapon, WeaponRarity, rarityTint: false,
+                finish: IsLocal ? Settings.SkinWeapon : -1);
             _gunModel.transform.SetParent(GunPivot, false);
             _gunModel.transform.localPosition = new Vector3(0f, 0f, 0.05f);
             // Cant 15° outboard on the CHILD (GameManager rewrites the pivot's

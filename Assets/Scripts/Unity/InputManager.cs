@@ -46,19 +46,22 @@ namespace LastRing.Unity
             new Vector2((px.x - SafeOriginPx.x) / Scale,
                         (Screen.height - SafeOriginPx.y - px.y) / Scale);
 
-        // Touch buttons. Centres come from HudConfig (player-customisable,
-        // persisted); the radii stay fixed so drawing and hit-testing agree.
-        public const float FireR = 76f;
-        public const float JumpR = 52f;
-        public const float ReloadR = 48f;
-        public const float SwitchR = 48f;
-        public const float GrenadeR = 48f;
-        public const float MedkitR = 48f;
-        public const float ReviveR = 54f;
-        public const float EnterR = 54f;
-        public const float AbilityR = 50f;
-        public const float AimR = 54f;
-        public const float ScoreR = 34f;
+        // Touch buttons. Centres and radii both come from HudConfig
+        // (player-customisable, persisted), so drawing, hit-testing and the
+        // layout editor always agree.
+        public static float FireR => HudConfig.Radius((int)HudCtrl.Fire);
+        public static float JumpR => HudConfig.Radius((int)HudCtrl.Jump);
+        public static float ReloadR => HudConfig.Radius((int)HudCtrl.Reload);
+        public static float SwitchR => HudConfig.Radius((int)HudCtrl.Switch);
+        public static float GrenadeR => HudConfig.Radius((int)HudCtrl.Grenade);
+        public static float MedkitR => HudConfig.Radius((int)HudCtrl.Medkit);
+        public static float ReviveR => HudConfig.Radius((int)HudCtrl.Revive);
+        public static float EnterR => HudConfig.Radius((int)HudCtrl.Enter);
+        public static float AbilityR => HudConfig.Radius((int)HudCtrl.Ability);
+        public static float AimR => HudConfig.Radius((int)HudCtrl.Aim);
+        public static float ScoreR => HudConfig.Radius((int)HudCtrl.Score);
+        public static float PauseR => HudConfig.Radius((int)HudCtrl.Pause);
+        public static float FppR => HudConfig.Radius((int)HudCtrl.Fpp);
 
         public static Vector2 FirePos => HudConfig.Pos((int)HudCtrl.Fire);
         public static Vector2 JumpPos => HudConfig.Pos((int)HudCtrl.Jump);
@@ -74,15 +77,11 @@ namespace LastRing.Unity
         // PxToGui produces (y grows down).
         public static Vector2 ScorePos => HudConfig.Pos((int)HudCtrl.Score);
 
-        // Plain IMGUI buttons in the HUD's top-right corner (pause / TPP-FPP).
-        // They are hit-tested here purely to CONSUME the tap: the click itself
-        // stays with IMGUI (so touch, the F1 mouse preview and desktop all
-        // behave identically), but without this exclusion the tap fell through
-        // into the look-drag path — touching pause/FPP spun the camera, and
-        // the pause tap stranded a stale look-touch id that killed the camera
-        // the moment the menu closed.
-        public static Rect PauseRect => new Rect(W - 76f, 12f, 60f, 44f);
-        public static Rect FppRect => new Rect(W - 152f, 12f, 68f, 44f);
+        // Pause + view toggle are ordinary customisable controls now (same
+        // HudConfig positions/radii as every thumb button), so a player can
+        // move them out from under the K/D circle or wherever they prefer.
+        public static Vector2 PausePos => HudConfig.Pos((int)HudCtrl.Pause);
+        public static Vector2 FppPos => HudConfig.Pos((int)HudCtrl.Fpp);
 
         // Pause-menu rows. Must match HUD.DrawPause exactly; hit-tested in
         // InputManager so the menu stays usable even if IMGUI's canvas is
@@ -96,6 +95,11 @@ namespace LastRing.Unity
         // here like every other control.
         public static Rect EditDoneRect => new Rect(W * 0.5f + 12f, 12f, 150f, 48f);
         public static Rect EditResetRect => new Rect(W * 0.5f - 162f, 12f, 150f, 48f);
+
+        // Size stepper (bottom-left, out of the way of the top toolbar).
+        // The movement stick is not sampled while the editor is open.
+        public static Rect EditMinusRect => new Rect(16f, H - 64f, 56f, 48f);
+        public static Rect EditPlusRect => new Rect(80f, H - 64f, 56f, 48f);
 
         /// <summary>True when a GUI-space point sits on one of the buttons.</summary>
         public static bool OnButton(Vector2 gui)
@@ -111,8 +115,8 @@ namespace LastRing.Unity
                 || (gui - AbilityPos).sqrMagnitude <= AbilityR * AbilityR
                 || (gui - AimPos).sqrMagnitude <= AimR * AimR
                 || (gui - ScorePos).sqrMagnitude <= ScoreR * ScoreR
-                || PauseRect.Contains(gui)
-                || FppRect.Contains(gui);
+                || (gui - PausePos).sqrMagnitude <= PauseR * PauseR
+                || (gui - FppPos).sqrMagnitude <= FppR * FppR;
         }
 
         // Movement stick zone: left 45% of the screen, below 35% from top.
@@ -168,8 +172,21 @@ namespace LastRing.Unity
         public static bool FppQueued;      // V key: TPP/FPP view toggle
         public static bool PauseQueued;    // touch pause button press
         public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave / 4 customize
-        public static bool HudEdit;        // HUD layout edit mode (opened from pause)
-        public static int HudEditChoice;   // edit toolbar: 1 done / 2 reset
+        // HUD layout edit mode (opened from pause). Turning it off drops any
+        // in-flight drag, so reopening the editor can never resume a stale
+        // finger or pinch from the last session.
+        private static bool _hudEdit;
+        public static bool HudEdit
+        {
+            get { return _hudEdit; }
+            set
+            {
+                _hudEdit = value;
+                if (!value) { _editDragId = -1; _editCtrl = -1; _editPinch0 = 0f; }
+            }
+        }
+        public static int HudEditChoice;   // edit toolbar: 1 done / 2 reset / 3 size- / 4 size+
+        public static int HudEditSelected = -1; // control the editor acts on
         // Last finger-down context, for the diag log (see GameManager.TapDiag).
         public static Vector2 LastTapPx;
         public static Vector2 LastTapGui;
@@ -205,6 +222,8 @@ namespace LastRing.Unity
         private static int _editDragId = -1;
         private static int _editCtrl = -1;
         private static Vector2 _editGrab;
+        private static float _editPinch0;    // two-finger pinch distance at grab
+        private static float _editScale0 = 1f;
 
         /// <summary>The one touch shape the hit-test loop consumes — real
         /// fingers and the F1 mouse preview both map into it, so the preview
@@ -242,6 +261,8 @@ namespace LastRing.Unity
             _synthDown = false;
             _editDragId = -1;
             _editCtrl = -1;
+            _editPinch0 = 0f;
+            _editScale0 = 1f;
             AimHeld = false;
             AimToggle = false;
             ScoreHeld = false;
@@ -457,20 +478,51 @@ namespace LastRing.Unity
 
                 if (HudLayout.EditDoneRect.Contains(gui)) { HudEditChoice = 1; return; }
                 if (HudLayout.EditResetRect.Contains(gui)) { HudEditChoice = 2; return; }
+                if (HudLayout.EditMinusRect.Contains(gui)) { HudEditChoice = 3; return; }
+                if (HudLayout.EditPlusRect.Contains(gui)) { HudEditChoice = 4; return; }
 
                 int c = HudConfig.Hit(gui);
                 if (c >= 0)
                 {
                     _editCtrl = c;
+                    HudEditSelected = c;
                     _editDragId = id;
                     _editGrab = gui - HudConfig.Pos(c);
+                    _editPinch0 = 0f;
                     LastTapButton = true;
                 }
             }
             else if (held)
             {
                 if (id == _editDragId && _editCtrl >= 0)
-                    HudConfig.SetPos(_editCtrl, gui - _editGrab);
+                {
+                    // A second finger turns the drag into a pinch: the
+                    // selected control scales with the finger spread while
+                    // its centre stays put. Position dragging pauses until
+                    // the second finger lifts, so resizing can't also shove
+                    // the control across the screen.
+                    int other = -1;
+                    for (int i = 0; i < Input.touchCount; i++)
+                        if (Input.GetTouch(i).fingerId != _editDragId) { other = i; break; }
+
+                    if (other >= 0)
+                    {
+                        float d = Vector2.Distance(
+                            HudLayout.PxToGui(Input.GetTouch(other).position), gui);
+                        if (_editPinch0 <= 0f)
+                        {
+                            _editPinch0 = Mathf.Max(1f, d);
+                            _editScale0 = HudConfig.Scale(_editCtrl);
+                        }
+                        else HudConfig.SetScale(_editCtrl,
+                            _editScale0 * d / _editPinch0);
+                    }
+                    else
+                    {
+                        _editPinch0 = 0f;
+                        HudConfig.SetPos(_editCtrl, gui - _editGrab);
+                    }
+                }
             }
             else if (ended)
             {
@@ -478,11 +530,12 @@ namespace LastRing.Unity
                 {
                     if (_editCtrl >= 0)
                     {
-                        HudConfig.SetPos(_editCtrl, gui - _editGrab);
+                        if (_editPinch0 <= 0f) HudConfig.SetPos(_editCtrl, gui - _editGrab);
                         HudConfig.Save();
                     }
                     _editDragId = -1;
                     _editCtrl = -1;
+                    _editPinch0 = 0f;
                 }
             }
         }
@@ -507,10 +560,16 @@ namespace LastRing.Unity
             Vector2 rate;
             switch (Screen.orientation)
             {
+                // Unity reports the rate in SCREEN axes on Android (the
+                // platform already rotates the sensor with the display), so
+                // in landscape yaw is the vertical-axis component r.y and
+                // pitch is r.x. The old mapping took r.x as yaw, which made
+                // leaning the phone left/right pitch the view instead —
+                // exactly the "feels like portrait" report.
                 case ScreenOrientation.LandscapeLeft:
-                    rate = new Vector2(-r.x, -r.y); break;
+                    rate = new Vector2(-r.y, -r.x); break;
                 case ScreenOrientation.LandscapeRight:
-                    rate = new Vector2(r.x, r.y); break;
+                    rate = new Vector2(r.y, r.x); break;
                 case ScreenOrientation.PortraitUpsideDown:
                     rate = new Vector2(r.y, -r.x); break;
                 default: // Portrait
@@ -608,9 +667,9 @@ namespace LastRing.Unity
                             AimToggle = !AimToggle;
                         else if ((gui - HudLayout.ScorePos).sqrMagnitude <= HudLayout.ScoreR * HudLayout.ScoreR)
                             ScoreToggle = !ScoreToggle;
-                        else if (HudLayout.PauseRect.Contains(gui))
+                        else if ((gui - HudLayout.PausePos).sqrMagnitude <= HudLayout.PauseR * HudLayout.PauseR)
                             PauseQueued = true;
-                        else if (HudLayout.FppRect.Contains(gui))
+                        else if ((gui - HudLayout.FppPos).sqrMagnitude <= HudLayout.FppR * HudLayout.FppR)
                             FppQueued = true;
                         continue;
                     }

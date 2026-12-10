@@ -97,7 +97,8 @@ namespace LastRing.Unity
             cc.stepOffset = 0.35f;
             lp.Ctrl = cc;
 
-            lp.Visual = PlayerVisual.Create(id, name, team, isLocal: true, root: root);
+            lp.Visual = PlayerVisual.Create(id, name, team, isLocal: true,
+                root: root, outfit: Settings.SkinOutfit);
             lp.Visual.transform.SetParent(go.transform, false);
             lp.Visual.transform.localPosition = Vector3.zero;
 

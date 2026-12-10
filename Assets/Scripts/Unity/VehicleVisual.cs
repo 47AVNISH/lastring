@@ -24,6 +24,21 @@ namespace LastRing.Unity
             0xE8B33A, 0x4FA3D1, 0xD9534F, 0x7FC26B, 0xB07CC6,
         };
 
+        private int _paint = -1;
+
+        /// <summary>Recolour the body panels with the player's locker paint.
+        /// Applied to the local driver's car; the rest keep their per-id
+        /// palette so cars remain distinguishable on the field.</summary>
+        public void SetPaint(int paint)
+        {
+            if (paint == _paint || _allBase == null) return;
+            _paint = paint;
+            Skins.Vehicle(paint, out Color body, out _);
+            if (_allBase.Length > 0) _allBase[0] = body;          // hull
+            if (_allBase.Length > 1) _allBase[1] = body * 0.90f;  // hood
+            if (_allBase.Length > 2) _allBase[2] = body * 0.82f;  // cabin
+        }
+
         public static VehicleVisual Create(int id, Transform root)
         {
             var go = new GameObject("vehicle_" + id);

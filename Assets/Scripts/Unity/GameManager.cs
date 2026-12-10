@@ -54,6 +54,7 @@ namespace LastRing.Unity
         /// firing, held while the trigger is hot, eased out afterwards.</summary>
         float _recoil;
         float _recoilHold;
+        float _recoilYaw;   // small horizontal sway that rides with the kick
         public int CountdownSec = -1;
         public readonly List<KeyValuePair<float, string>> KillFeed = new List<KeyValuePair<float, string>>();
         public string HostIp = "";
@@ -198,7 +199,15 @@ namespace LastRing.Unity
         private void Awake()
         {
             I = this;
-            Application.targetFrameRate = 60;
+            // Match the panel instead of a hard 60: a 120 Hz phone should
+            // actually render 120. Settings.Load() (below) applies the
+            // player's own cap, which defaults to "match the display".
+            Application.targetFrameRate = Settings.RefreshRate();
+            // vSync off is what makes targetFrameRate the real cap; it must be
+            // set before the first display-mode request or Android keeps the
+            // panel at 60 Hz.
+            QualitySettings.vSyncCount = 0;
+            Settings.ApplyFrameRate();
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             InputManager.TouchMode = Application.isMobilePlatform;
             Fpp = PlayerPrefs.GetInt("fpp", 0) == 1;
@@ -245,6 +254,14 @@ namespace LastRing.Unity
             RenderSettings.fogColor = new Color(0.66f, 0.76f, 0.88f);
 
             Status = "";
+        }
+
+        /// <summary>Android drops the display mode back to 60 Hz when the app
+        /// is backgrounded, so the requested rate is re-sent on resume. On
+        /// desktop this only re-sets targetFrameRate, which is harmless.</summary>
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            if (hasFocus) Settings.ApplyFrameRate(force: true);
         }
 
         private void SetupCameraAndLight()
@@ -384,6 +401,7 @@ namespace LastRing.Unity
                 else if (choice == 4)
                 {
                     InputManager.HudEdit = true;
+                    InputManager.HudEditSelected = (int)HudCtrl.Fire;
                     Sfx.Play("click", 0.6f);
                 }
             }
@@ -402,7 +420,19 @@ namespace LastRing.Unity
                 else if (c == 2)
                 {
                     HudConfig.ResetAll();
+                    InputManager.HudEditSelected = (int)HudCtrl.Fire;
                     Sfx.Play("click", 0.6f);
+                }
+                else if (c == 3 || c == 4)
+                {
+                    int sel = InputManager.HudEditSelected;
+                    if (sel >= 0)
+                    {
+                        float d = c == 4 ? HudConfig.ScaleStep : -HudConfig.ScaleStep;
+                        HudConfig.SetScale(sel, HudConfig.Scale(sel) + d);
+                        HudConfig.Save();
+                        Sfx.Play("click", 0.6f);
+                    }
                 }
             }
 
@@ -444,6 +474,7 @@ namespace LastRing.Unity
             {
                 _recoil = Mathf.MoveTowards(_recoil, 0f, 16f * dt);
             }
+            _recoilYaw = Mathf.MoveTowards(_recoilYaw, 0f, 22f * dt);
             if (DamageFromT > 0f) DamageFromT -= dt;
             PruneKillFeed();
 
@@ -490,7 +521,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r3";
+        private const string DiagRev = "r5";
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -622,7 +653,8 @@ namespace LastRing.Unity
                     $"so={HudLayout.SafeOriginPx.x:F0},{HudLayout.SafeOriginPx.y:F0} " +
                     $"touch={(InputManager.TouchMode ? 1 : 0)} " +
                     $"gyro={Settings.GyroMode} gyros={SystemInfo.supportsGyroscope} " +
-                    $"hudc={HudConfig.CustomCount}");
+                    $"fps={Application.targetFrameRate} hz={Settings.RefreshRate()} " +
+                    $"hudc={HudConfig.CustomCount} huds={HudConfig.SizeCount}");
                 _diagW.Flush();
             }
 
@@ -721,6 +753,19 @@ namespace LastRing.Unity
             {
                 _rig.Target = Local;
                 _rig.FollowLate();
+
+                // Wall-jammed camera: rather than filling the frame with the
+                // local helmet, hide the body until there is room again (the
+                // first-person viewmodel is a camera child, so it is unaffected).
+                if (Local.Visual != null)
+                {
+                    bool show = DrivingVehicle < 0 && !Fpp
+                                && _rig.CameraDistance > 1.45f;
+                    if (Local.Visual.gameObject.activeSelf != show)
+                        Local.Visual.gameObject.SetActive(show);
+                }
+
+                UpdateFpView();
             }
 
             // Remote interpolation (client only — the host applies exactly).
@@ -1628,22 +1673,25 @@ namespace LastRing.Unity
             }
         }
 
-        /// <summary>Upward camera kick per shot, by weapon class.</summary>
+        /// <summary>Upward camera kick per shot, by weapon class. Tuned up
+        /// from the first pass (0.5° on the rifle): at 120 Hz the old values
+        /// read as almost no recoil at all.</summary>
         private static float RecoilKick(WeaponId w)
         {
             switch (w)
             {
-                case WeaponId.Shotgun: return 1.9f;
-                case WeaponId.Sniper: return 2.6f;
-                case WeaponId.Dmr: return 1.3f;
-                case WeaponId.Smg: return 0.32f;
-                case WeaponId.Pistol: return 0.85f;
-                default: return 0.5f;
+                case WeaponId.Shotgun: return 2.8f;
+                case WeaponId.Sniper: return 3.4f;
+                case WeaponId.Dmr: return 2.0f;
+                case WeaponId.Smg: return 0.55f;
+                case WeaponId.Pistol: return 1.2f;
+                default: return 0.95f;
             }
         }
 
         private static float RecoilMax(WeaponId w) =>
-            w == WeaponId.Shotgun || w == WeaponId.Sniper ? 6f : 4.5f;
+            w == WeaponId.Shotgun || w == WeaponId.Sniper ? 9f
+            : w == WeaponId.Smg ? 6.5f : 7.5f;
 
         private void OnRemoteFired(int shooter, float ox, float oy, float oz,
             float dx, float dy, float dz, int hitId)
@@ -2038,6 +2086,12 @@ namespace LastRing.Unity
             if (driving >= 0 && !_vehViews.ContainsKey(driving)) driving = -1;
             DrivingVehicle = driving;
 
+            // Paint the car the local player is driving with their locker
+            // finish (visual only; the shared world state is untouched).
+            if (driving >= 0 && _vehicleVisuals.TryGetValue(driving, out var dv)
+                && dv != null)
+                dv.SetPaint(Settings.SkinVehicle);
+
             if (Local != null)
             {
                 if (driving != _prevDrivingVehicle)
@@ -2075,7 +2129,14 @@ namespace LastRing.Unity
                               && State == GameState.Playing;
                 Local.Aiming = canAim && InputManager.AimActive;
                 _rig.Aim = Local.Aiming;
+                // Per-weapon zoom: the sniper pulls down hardest, the SMG
+                // barely zooms so close fights stay readable.
+                _rig.FovAim = Local.DisplayWeapon == WeaponId.Sniper ? 26f
+                    : Local.DisplayWeapon == WeaponId.Dmr ? 34f
+                    : Local.DisplayWeapon == WeaponId.Smg ? 56f
+                    : 46f;
                 _rig.Recoil = Local.Aiming ? _recoil * 0.7f : _recoil;
+                _rig.RecoilYaw = Local.Aiming ? _recoilYaw * 0.7f : _recoilYaw;
                 SyncViewState();
             }
 
@@ -2180,7 +2241,8 @@ namespace LastRing.Unity
         {
             if (Local != null && Local.Visual != null)
             {
-                bool showBody = DrivingVehicle < 0 && !Fpp;
+                bool showBody = DrivingVehicle < 0 && !Fpp
+                                && (_rig == null || _rig.CameraDistance > 1.45f);
                 if (Local.Visual.gameObject.activeSelf != showBody)
                     Local.Visual.gameObject.SetActive(showBody);
             }
@@ -2190,6 +2252,7 @@ namespace LastRing.Unity
             if (showView) EnsureFpView();
             if (_fpView != null && _fpView.gameObject.activeSelf != showView)
                 _fpView.gameObject.SetActive(showView);
+            if (showView) SyncFpWeapon();
         }
 
         /// <summary>TPP ↔ FPP. Persisted; the HUD button calls this directly,
@@ -2213,50 +2276,131 @@ namespace LastRing.Unity
             root.localPosition = Vector3.zero;
             root.localRotation = Quaternion.identity;
 
-            void Part(string name, Vector3 localPos, Vector3 scale, Color c,
-                      Vector3? euler = null)
+            // Sleeve picks up the player's locker outfit but desaturated —
+            // a saturated team blue at 0.6 m reads as a wall, not an arm.
+            Color sleeve = new Color(0.22f, 0.25f, 0.31f);
+            var vis = Local != null ? Local.Visual : null;
+            if (vis != null)
+            {
+                Skins.Outfit(vis.Team, vis.Outfit, out _, out _, out _,
+                    out Color sl, out _);
+                sleeve = Color.Lerp(sl, new Color(0.14f, 0.15f, 0.18f), 0.78f);
+            }
+            var skin = new Color(0.86f, 0.65f, 0.50f);
+
+            // Arms + hands group: hidden while aiming down sights, because at
+            // the zoomed FOV they fill half the screen and their job (thumbs
+            // on the gun) is invisible anyway.
+            var arms = new GameObject("fp_arms").transform;
+            arms.SetParent(root, false);
+
+            void ArmPart(string name, Vector3 localPos, Vector3 scale, Color c,
+                Vector3? euler = null)
             {
                 var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
                 go.name = name;
-                Destroy(go.GetComponent<Collider>()); // viewmodel never collides
-                go.transform.SetParent(root, false);
+                Destroy(go.GetComponent<Collider>());
+                go.transform.SetParent(arms, false);
                 go.transform.localPosition = localPos;
                 go.transform.localEulerAngles = euler ?? Vector3.zero;
                 go.transform.localScale = scale;
                 go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
             }
 
-            var gun = new Color(0.14f, 0.14f, 0.16f);
-            var gunDark = new Color(0.09f, 0.09f, 0.10f);
-            var sleeve = new Color(0.17f, 0.19f, 0.24f);
-            var skin = new Color(0.86f, 0.65f, 0.50f);
+            // Arms reach up from the bottom edge of the frame (their lower end
+            // is deliberately off-screen) to the grip, so nothing floats.
+            ArmPart("armR", new Vector3(0.26f, -0.36f, 0.66f),
+                new Vector3(0.085f, 0.085f, 0.52f), sleeve, new Vector3(-35f, -5f, 0f));
+            ArmPart("armL", new Vector3(0.10f, -0.36f, 0.92f),
+                new Vector3(0.085f, 0.085f, 0.62f), sleeve, new Vector3(-23f, 5f, 0f));
+            ArmPart("handR", new Vector3(0.22f, -0.16f, 0.86f),
+                new Vector3(0.07f, 0.07f, 0.07f), skin);
+            ArmPart("handL", new Vector3(0.14f, -0.15f, 1.22f),
+                new Vector3(0.062f, 0.062f, 0.062f), skin);
 
-            // Rifle: receiver, barrel, magazine, stock, iron sights.
-            Part("gun", new Vector3(0.17f, -0.17f, 0.44f),
-                new Vector3(0.07f, 0.13f, 0.56f), gun);
-            Part("barrel", new Vector3(0.17f, -0.145f, 0.78f),
-                new Vector3(0.045f, 0.045f, 0.16f), gunDark);
-            Part("mag", new Vector3(0.17f, -0.30f, 0.40f),
-                new Vector3(0.055f, 0.16f, 0.10f), gunDark, new Vector3(12f, 0f, 0f));
-            Part("stock", new Vector3(0.17f, -0.19f, 0.14f),
-                new Vector3(0.06f, 0.10f, 0.20f), gun);
-            Part("sight", new Vector3(0.17f, -0.085f, 0.40f),
-                new Vector3(0.05f, 0.05f, 0.16f), gunDark);
-            Part("sightPost", new Vector3(0.17f, -0.055f, 0.62f),
-                new Vector3(0.014f, 0.05f, 0.014f), gunDark);
-
-            // Arms reaching up from the bottom of the frame to the grip.
-            Part("armR", new Vector3(0.21f, -0.36f, 0.24f),
-                new Vector3(0.09f, 0.09f, 0.34f), sleeve, new Vector3(-38f, -8f, 0f));
-            Part("armL", new Vector3(0.05f, -0.38f, 0.36f),
-                new Vector3(0.09f, 0.09f, 0.40f), sleeve, new Vector3(-32f, 24f, 0f));
-            Part("handR", new Vector3(0.18f, -0.25f, 0.33f),
-                new Vector3(0.075f, 0.075f, 0.075f), skin);
-            Part("handL", new Vector3(0.14f, -0.25f, 0.55f),
-                new Vector3(0.075f, 0.075f, 0.075f), skin);
+            _fpArms = arms;
+            _fpArmsOn = true;
 
             _fpView = root;
             root.gameObject.SetActive(false);
+            SyncFpWeapon();
+        }
+
+        private GameObject _fpGun;
+        private Transform _fpArms;
+        private bool _fpArmsOn = true;
+        private float _fpAim;                  // smoothed 0..1 ADS blend
+        private static readonly Vector3 FpGunHip = new Vector3(0.22f, -0.17f, 0.72f);
+        private static readonly Vector3 FpGunAim = new Vector3(0.06f, -0.05f, 0.72f);
+        private const float FpGunBaseScale = 0.85f;
+        private WeaponId _fpGunWeapon = WeaponId.None;
+        private byte _fpGunRarity = 255;
+        private int _fpGunSkin = -1;
+
+        /// <summary>Per-frame viewmodel presentation: the hands tuck away and
+        /// the gun slides to the sights while aiming. The gun is also scaled
+        /// by the FOV ratio, because the viewmodel shares the world camera —
+        /// without it a 46° ADS zoom turned the receiver into a wall of grey.</summary>
+        private void UpdateFpView()
+        {
+            if (_fpView == null || !_fpView.gameObject.activeSelf) return;
+
+            float want = _rig != null && _rig.Aim ? 1f : 0f;
+            _fpAim = Mathf.MoveTowards(_fpAim, want, Time.deltaTime * 8f);
+
+            if (_fpArms != null)
+            {
+                bool on = _fpAim < 0.5f;
+                if (_fpArmsOn != on)
+                {
+                    _fpArmsOn = on;
+                    _fpArms.gameObject.SetActive(on);
+                }
+            }
+
+            if (_fpGun != null)
+            {
+                _fpGun.transform.localPosition = Vector3.Lerp(FpGunHip, FpGunAim, _fpAim);
+                float fovScale = 1f;
+                if (_rig != null && _rig.FovFpp > 1f)
+                {
+                    float t = Mathf.Tan(_rig.CurrentFov * 0.5f * Mathf.Deg2Rad)
+                            / Mathf.Tan(_rig.FovFpp * 0.5f * Mathf.Deg2Rad);
+                    fovScale = Mathf.Clamp(t, 0.45f, 1.15f);
+                }
+                _fpGun.transform.localScale = Vector3.one * (FpGunBaseScale * fovScale);
+            }
+        }
+
+        /// <summary>First-person gun follows the ACTIVE weapon, its rarity
+        /// accent and the player's chosen finish — a looted SMG used to
+        /// render as the starter rifle in FPP.</summary>
+        private void SyncFpWeapon()
+        {
+            if (_fpView == null || Local == null) return;
+            var w = Local.DisplayWeapon;
+            var gun = Local.DisplayGun;
+            byte rarity = gun != null ? (byte)gun.Rarity : (byte)0;
+            int finish = Settings.SkinWeapon;
+            if (_fpGun != null && w == _fpGunWeapon && rarity == _fpGunRarity
+                && finish == _fpGunSkin)
+                return;
+
+            _fpGunWeapon = w;
+            _fpGunRarity = rarity;
+            _fpGunSkin = finish;
+
+            if (_fpGun != null) Destroy(_fpGun);
+            _fpGun = null;
+            if (w == WeaponId.None) return;
+
+            _fpGun = PlayerVisual.BuildGunModel(w, rarity, false, finish);
+            _fpGun.name = "fp_gun";
+            _fpGun.transform.SetParent(_fpView, false);
+            _fpGun.transform.localPosition = FpGunHip;
+            _fpGun.transform.localRotation = Quaternion.Euler(0f, 5.5f, 0f);
+            _fpGun.transform.localScale = Vector3.one * FpGunBaseScale;
+            foreach (var c in _fpGun.GetComponentsInChildren<Collider>()) Destroy(c);
         }
 
         private static void SetRiderVisible(PlayerVisual v, bool visible)
@@ -2683,6 +2827,10 @@ namespace LastRing.Unity
             float kick = RecoilKick(def.Id);
             float kickMax = RecoilMax(def.Id);
             _recoil = Mathf.Min(_recoil + kick, kickMax);
+            // A little alternating side-sway keeps long bursts from climbing
+            // in one perfectly straight line (CODM-style pattern).
+            _recoilYaw += UnityEngine.Random.Range(-0.30f, 0.30f) * kick;
+            _recoilYaw = Mathf.Clamp(_recoilYaw, -3.5f, 3.5f);
             _recoilHold = 0.18f;
         }
 

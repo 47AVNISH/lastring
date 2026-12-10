@@ -16,6 +16,16 @@ namespace LastRing.Unity
         public static int GyroMode;              // 0 off / 1 always / 2 ADS only
         public static float GyroSens = 1.2f;     // 0.2 .. 3.0, step 0.1
 
+        /// <summary>Frame-rate cap: 0 = match the display (up to 120),
+        /// 1 = 60, 2 = 90, 3 = 120. Phones with a 120 Hz panel were being
+        /// pinned to 60 by the old hard-coded targetFrameRate.</summary>
+        public static int FpsCap;
+
+        // Cosmetics (locker). 0 = the shipped default look.
+        public static int SkinOutfit;
+        public static int SkinWeapon;
+        public static int SkinVehicle;
+
         public static void Load()
         {
             SensTouch = Mathf.Clamp(PlayerPrefs.GetFloat("set.sensTouch", 0.14f), 0.05f, 0.35f);
@@ -25,6 +35,10 @@ namespace LastRing.Unity
             Msaa = PlayerPrefs.GetInt("set.msaa", Application.isMobilePlatform ? 2 : 4);
             GyroMode = Mathf.Clamp(PlayerPrefs.GetInt("set.gyro", 0), 0, 2);
             GyroSens = Mathf.Clamp(PlayerPrefs.GetFloat("set.gyroSens", 1.2f), 0.2f, 3.0f);
+            FpsCap = Mathf.Clamp(PlayerPrefs.GetInt("set.fps", 0), 0, 3);
+            SkinOutfit = Mathf.Clamp(PlayerPrefs.GetInt("set.skinOutfit", 0), 0, Skins.OutfitCount - 1);
+            SkinWeapon = Mathf.Clamp(PlayerPrefs.GetInt("set.skinWeapon", 0), 0, Skins.WeaponCount - 1);
+            SkinVehicle = Mathf.Clamp(PlayerPrefs.GetInt("set.skinVehicle", 0), 0, Skins.VehicleCount - 1);
             Apply();
         }
 
@@ -37,8 +51,68 @@ namespace LastRing.Unity
             PlayerPrefs.SetInt("set.msaa", Msaa);
             PlayerPrefs.SetInt("set.gyro", GyroMode);
             PlayerPrefs.SetFloat("set.gyroSens", GyroSens);
+            PlayerPrefs.SetInt("set.fps", FpsCap);
+            PlayerPrefs.SetInt("set.skinOutfit", SkinOutfit);
+            PlayerPrefs.SetInt("set.skinWeapon", SkinWeapon);
+            PlayerPrefs.SetInt("set.skinVehicle", SkinVehicle);
             PlayerPrefs.Save();
             Apply();
+        }
+
+        /// <summary>The display's refresh rate, clamped to what the game is
+        /// willing to render (60..120). Android sometimes reports 0/NaN for
+        /// the current mode, so anything implausible falls back to 60.</summary>
+        public static int RefreshRate()
+        {
+            float hz = 0f;
+            try { hz = (float)Screen.currentResolution.refreshRateRatio.value; }
+            catch { hz = 0f; }
+            if (float.IsNaN(hz) || hz < 30f || hz > 240f) hz = 60f;
+            return Mathf.Clamp(Mathf.RoundToInt(hz), 60, 120);
+        }
+
+        /// <summary>Effective frame cap after the user's choice.</summary>
+        public static int TargetFps()
+        {
+            switch (FpsCap)
+            {
+                case 1: return 60;
+                case 2: return 90;
+                case 3: return 120;
+                default: return RefreshRate();
+            }
+        }
+
+        /// <summary>Apply the frame cap AND ask Android for a matching display
+        /// mode. targetFrameRate alone leaves a 120 Hz panel running at 60 —
+        /// Unity never switches the mode unless the app requests it, which is
+        /// exactly the "60 fps on a 120 Hz phone" report. SetResolution with a
+        /// RefreshRate is the supported request; on desktop it is never
+        /// called, and on a phone already at the right mode it is a no-op.</summary>
+        private static int _appliedFps = -1;
+
+        public static void ApplyFrameRate(bool force = false)
+        {
+            int fps = TargetFps();
+            Application.targetFrameRate = fps;
+            if (!Application.isMobilePlatform) return;
+            // Only touch the display mode when the request actually changes:
+            // a locker swatch click also runs Apply(), and re-requesting the
+            // mode on every tap makes the panel flicker.
+            if (!force && fps == _appliedFps) return;
+            _appliedFps = fps;
+            try
+            {
+                Screen.SetResolution(Screen.width, Screen.height,
+                    FullScreenMode.FullScreenWindow,
+                    new RefreshRate { numerator = (uint)fps, denominator = 1 });
+            }
+            catch
+            {
+                // Some vendors throw from the Java bridge; the frame cap above
+                // is still in effect, so the game simply stays where it is.
+                _appliedFps = -1;
+            }
         }
 
         /// <summary>Push every setting into the live systems — safe to call
@@ -52,6 +126,9 @@ namespace LastRing.Unity
             Sfx.Volume = Volume;
             QualitySettings.shadows = Shadows ? ShadowQuality.All : ShadowQuality.Disable;
             QualitySettings.antiAliasing = Msaa;
+            // Phones default to vSync off in GameManager, so this is the real
+            // cap; on desktop the same value keeps the sim/visual pair honest.
+            ApplyFrameRate();
         }
     }
 }
