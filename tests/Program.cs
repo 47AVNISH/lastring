@@ -1004,6 +1004,9 @@ namespace LastRing.Tests
             AssertEq(Team.Alpha, m.Winner, "alpha won");
             AssertEq(Rules.TdmKillsToWin, m.Score(Team.Alpha), "alpha score");
             Assert(b.Deaths >= Rules.TdmKillsToWin, "bravo died repeatedly");
+            // Kill resupply: the final kill refilled the surviving rifle, so
+            // a streak never dies holding an empty mag in a mode with no loot.
+            AssertEq(a.CurGun.MagSize, a.CurGun.Mag, "kill refilled the mag");
             // Respawn timer is the short TDM one (checked via a fresh kill).
             Assert(m.Score(Team.Bravo) == 0, "bravo scored nothing");
             Console.WriteLine($"    TDM done in {m.MatchTime:F0}s sim-time");

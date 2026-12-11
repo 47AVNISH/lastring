@@ -529,7 +529,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r6"; // v1.11: adaptive gyro + scope ADS + TDM + maps
+        private const string DiagRev = "r7"; // v1.12: attitude gyro + movement polish
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -662,6 +662,7 @@ namespace LastRing.Unity
                     $"touch={(InputManager.TouchMode ? 1 : 0)} " +
                     $"gyro={Settings.GyroMode} gyros={SystemInfo.supportsGyroscope} " +
                     $"gy={InputManager.GyroFrame} inv={Settings.GyroInvert} " +
+                    $"gyr={InputManager.GyroYaw:F0}/{InputManager.GyroPitch:F0} " +
                     $"mode={(int)ModeSel} map={(int)MapSel} " +
                     $"fps={Application.targetFrameRate} hz={Settings.RefreshRate()} " +
                     $"hudc={HudConfig.CustomCount} huds={HudConfig.SizeCount}");
@@ -689,6 +690,8 @@ namespace LastRing.Unity
                     $"far={(far ? 1 : 0)} fh={fh:F2} raw={(raw ? 1 : 0)} " +
                     $"en={(Local.Ctrl != null && Local.Ctrl.enabled ? 1 : 0)} " +
                     $"pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)} " +
+                    $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
+                    $"map={(int)WorldBuilder.Current} " +
                     TapDiag() +
                     $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
@@ -2201,19 +2204,58 @@ namespace LastRing.Unity
                 // not as a shoulder peek). Smoothed, FPP body is hidden.
                 _aimPose = Mathf.MoveTowards(_aimPose,
                     Local.Aiming && !Fpp ? 1f : 0f, Time.deltaTime * 9f);
+
+                // Sprint lowers the gun across the chest; reloading tilts it
+                // muzzle-down so the mag well reads. Both yield to ADS.
+                _sprintPose = Mathf.MoveTowards(_sprintPose,
+                    Local.Sprinting && !Fpp && !Local.Aiming ? 1f : 0f,
+                    Time.deltaTime * 8f);
+                _reloadPose = Mathf.MoveTowards(_reloadPose,
+                    Local.IsReloading && !Fpp && !Local.Aiming ? 1f : 0f,
+                    Time.deltaTime * 6f);
+
                 if (Local.Visual != null && Local.Visual.GunPivot != null)
                 {
                     var gp = Local.Visual.GunPivot;
-                    gp.localPosition = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
+                    Vector3 hold = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
+                    hold = Vector3.Lerp(hold, GunPivotSprint, _sprintPose);
+                    hold = Vector3.Lerp(hold, GunPivotReload, _reloadPose);
+                    gp.localPosition = hold;
                     if (gp.childCount > 0)
-                        gp.GetChild(0).localRotation = Quaternion.Slerp(
+                    {
+                        Quaternion cant = Quaternion.Slerp(
                             Quaternion.Euler(0f, 15f, 0f),
                             Quaternion.Euler(0f, 3f, 0f), _aimPose);
+                        cant = Quaternion.Slerp(cant,
+                            Quaternion.Euler(-24f, 24f, 0f), _sprintPose);
+                        cant = Quaternion.Slerp(cant,
+                            Quaternion.Euler(34f, 12f, -8f), _reloadPose);
+                        gp.GetChild(0).localRotation = cant;
+                    }
                 }
                 _rig.Recoil = Local.Aiming ? _recoil * 0.7f : _recoil;
                 _rig.RecoilYaw = Local.Aiming ? _recoilYaw * 0.7f : _recoilYaw;
+                _rig.Sprint = !_rig.Fpp && Local.Sprinting && !Local.Aiming;
                 SyncViewState();
             }
+
+            // Footsteps: cadence follows the actual move state, so walking,
+            // sprinting and strafing all read through audio. Only the local
+            // player emits them (remotes would need world-space sources).
+            bool stepping = !Paused && State == GameState.Playing && Local.Alive
+                            && !Local.Driving && Local.Grounded && Local.Moving;
+            if (stepping)
+            {
+                _stepAcc += dt;
+                float gap = Local.Sprinting ? 0.33f : 0.52f;
+                if (_stepAcc >= gap)
+                {
+                    _stepAcc = 0f;
+                    Sfx.Play("step", Local.Sprinting ? 0.34f : 0.22f,
+                        UnityEngine.Random.Range(0.9f, 1.12f));
+                }
+            }
+            else _stepAcc = 0f;
 
             UpdateEnterHint();
             if (DrivingVehicle >= 0) SendVehicleInput(dt);
@@ -2383,15 +2425,21 @@ namespace LastRing.Unity
             }
 
             // Arms reach up from the bottom edge of the frame (their lower end
-            // is deliberately off-screen) to the grip, so nothing floats.
-            ArmPart("armR", new Vector3(0.26f, -0.36f, 0.66f),
-                new Vector3(0.085f, 0.085f, 0.52f), sleeve, new Vector3(-35f, -5f, 0f));
-            ArmPart("armL", new Vector3(0.10f, -0.36f, 0.92f),
-                new Vector3(0.085f, 0.085f, 0.62f), sleeve, new Vector3(-23f, 5f, 0f));
-            ArmPart("handR", new Vector3(0.22f, -0.16f, 0.86f),
-                new Vector3(0.07f, 0.07f, 0.07f), skin);
-            ArmPart("handL", new Vector3(0.14f, -0.15f, 1.22f),
-                new Vector3(0.062f, 0.062f, 0.062f), skin);
+            // deliberately off-screen) to the grip/handguard. Coordinates are
+            // gun-local: these parts are re-parented under the active gun so
+            // they follow every bob, sprint tuck and reload tilt.
+            // One bent right arm (forearm + upper arm) from the bottom-right
+            // corner up to the grip, so it reads as an arm instead of a
+            // board propped under the gun. The support hand sits on the
+            // handguard; its forearm hides behind the receiver.
+            ArmPart("armR1", new Vector3(0.085f, -0.30f, -0.05f),
+                new Vector3(0.105f, 0.105f, 0.50f), sleeve, new Vector3(118f, -43f, 0f));
+            ArmPart("armR2", new Vector3(0.25f, -0.69f, -0.24f),
+                new Vector3(0.115f, 0.115f, 0.46f), sleeve, new Vector3(127f, -43f, 0f));
+            ArmPart("handR", new Vector3(0.012f, -0.10f, 0.05f),
+                new Vector3(0.10f, 0.10f, 0.10f), skin);
+            ArmPart("handL", new Vector3(0f, -0.035f, 0.50f),
+                new Vector3(0.095f, 0.095f, 0.095f), skin);
 
             _fpArms = arms;
             _fpArmsOn = true;
@@ -2405,13 +2453,21 @@ namespace LastRing.Unity
         private Transform _fpArms;
         private bool _fpArmsOn = true;
         private float _fpAim;                  // smoothed 0..1 ADS blend
+        private float _fpHoldSprint;           // smoothed FPP sprint tuck
+        private float _fpHoldReload;           // smoothed FPP reload tilt
+        private float _bobT;                   // viewmodel walk-bob phase
         private float _aimPose;                // smoothed TPP raise-to-eye blend
 
         /// <summary>Local player's gun-anchor poses: relaxed hip carry vs the
         /// raised shoulder-aim (optic toward the crosshair).</summary>
         private static readonly Vector3 GunPivotHip = new Vector3(0.56f, 1.34f, 0.16f);
-        private static readonly Vector3 GunPivotAim = new Vector3(0.28f, 1.50f, 0.24f);
-        private static readonly Vector3 FpGunHip = new Vector3(0.22f, -0.17f, 0.72f);
+        private static readonly Vector3 GunPivotAim = new Vector3(0.40f, 1.50f, 0.30f);
+        private static readonly Vector3 GunPivotSprint = new Vector3(0.54f, 1.16f, 0.06f);
+        private static readonly Vector3 GunPivotReload = new Vector3(0.50f, 1.22f, 0.14f);
+        private float _sprintPose;             // smoothed lowered-weapon blend
+        private float _reloadPose;             // smoothed reload-tilt blend
+        private float _stepAcc;                // footstep cadence accumulator
+        private static readonly Vector3 FpGunHip = new Vector3(0.26f, -0.23f, 0.98f);
         private Vector3 _fpSightLocal = new Vector3(0f, 0.1f, 0.3f);
         private const float FpGunBaseScale = 0.85f;
         private const float FpSightDist = 0.62f;  // eye relief while aiming
@@ -2461,7 +2517,45 @@ namespace LastRing.Unity
                 _fpGun.transform.localPosition =
                     Vector3.Lerp(FpGunHip, aimPos, _fpAim);
                 _fpGun.transform.localRotation =
-                    Quaternion.Slerp(Quaternion.Euler(0f, 5.5f, 0f), aimRot, _fpAim);
+                    Quaternion.Slerp(Quaternion.Euler(0f, -3f, 0f), aimRot, _fpAim);
+
+                // Hold poses (never while aiming): sprint tucks the gun low
+                // and across the chest, reloading tips the muzzle down.
+                bool holdable = Local != null && _fpAim < 0.05f;
+                float sprint = holdable && Local.Sprinting ? 1f : 0f;
+                float reload = holdable && Local.IsReloading ? 1f : 0f;
+                _fpHoldSprint = Mathf.MoveTowards(_fpHoldSprint, sprint,
+                    Time.deltaTime * 9f);
+                _fpHoldReload = Mathf.MoveTowards(_fpHoldReload, reload,
+                    Time.deltaTime * 7f);
+                if (_fpHoldSprint > 0f || _fpHoldReload > 0f)
+                {
+                    _fpGun.transform.localPosition +=
+                        new Vector3(0.03f, -0.10f, -0.04f) * _fpHoldSprint
+                        + new Vector3(0f, -0.03f, 0.01f) * _fpHoldReload;
+                    _fpGun.transform.localRotation *=
+                        Quaternion.Euler(-20f * _fpHoldSprint + 24f * _fpHoldReload,
+                                         10f * _fpHoldSprint + 8f * _fpHoldReload,
+                                         8f * _fpHoldSprint - 6f * _fpHoldReload);
+                }
+
+                // Walk bob: a small figure-eight so the viewmodel feels
+                // attached to the body. Fades out while aiming, speeds up on a
+                // sprint. Cheap sin/cos, no extra objects.
+                if (Local != null && Local.Moving && Local.Grounded
+                    && !Local.Aiming && Mode != AppMode.Menu)
+                {
+                    _bobT += Time.deltaTime * (Local.Sprinting ? 10f : 6.6f);
+                    float amp = 0.013f * (Local.Sprinting ? 1.5f : 1f);
+                    _fpGun.transform.localPosition += new Vector3(
+                        Mathf.Cos(_bobT) * amp * 0.8f,
+                        Mathf.Abs(Mathf.Sin(_bobT)) * amp, 0f);
+                    _fpGun.transform.localRotation *=
+                        Quaternion.Euler(Mathf.Sin(_bobT * 2f) * amp * 120f,
+                                         0f,
+                                         Mathf.Cos(_bobT) * amp * 70f);
+                }
+                else _bobT = 0f;
                 _fpGun.transform.localScale = Vector3.one * scale;
             }
         }
@@ -2484,9 +2578,16 @@ namespace LastRing.Unity
             _fpGunRarity = rarity;
             _fpGunSkin = finish;
 
+            // Detach the arm rig first — it lives under the current gun and
+            // would otherwise be destroyed along with it.
+            if (_fpArms != null) _fpArms.SetParent(_fpView, false);
             if (_fpGun != null) Destroy(_fpGun);
             _fpGun = null;
-            if (w == WeaponId.None) return;
+            if (w == WeaponId.None)
+            {
+                if (_fpArms != null) { _fpArms.gameObject.SetActive(false); _fpArmsOn = false; }
+                return;
+            }
 
             _fpGun = PlayerVisual.BuildGunModel(w, rarity, false, finish);
             _fpGun.name = "fp_gun";
@@ -2495,9 +2596,18 @@ namespace LastRing.Unity
                 : new Vector3(0f, 0.1f, 0.3f);
             _fpGun.transform.SetParent(_fpView, false);
             _fpGun.transform.localPosition = FpGunHip;
-            _fpGun.transform.localRotation = Quaternion.Euler(0f, 5.5f, 0f);
+            _fpGun.transform.localRotation = Quaternion.Euler(0f, -3f, 0f);
             _fpGun.transform.localScale = Vector3.one * FpGunBaseScale;
             foreach (var c in _fpGun.GetComponentsInChildren<Collider>()) Destroy(c);
+            // Arms live under the gun so the hands stay welded to the
+            // grip/handguard while it bobs, sprints and reloads.
+            if (_fpArms != null)
+            {
+                _fpArms.SetParent(_fpGun.transform, false);
+                _fpArms.localPosition = Vector3.zero;
+                _fpArms.localRotation = Quaternion.identity;
+                _fpArms.localScale = Vector3.one;
+            }
         }
 
         private static void SetRiderVisible(PlayerVisual v, bool visible)

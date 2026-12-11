@@ -1022,9 +1022,10 @@ namespace LastRing.Unity
             GUI.Label(new Rect(hpRect.x + 9, hpRect.y - 1, 120, 34), hpTxt, hpShadow);
             GUI.Label(new Rect(hpRect.x + 8, hpRect.y - 2, 120, 34), hpTxt, _h1);
 
-            // Armor (vest durability) above the weapon slots
+            // Armor (vest durability) above the weapon slots. TDM has a fixed
+            // starter vest, so the bar would never move — skip it there.
             int armorLvl = local.DisplayArmorLevel;
-            if (armorLvl > 0)
+            if (armorLvl > 0 && (_gm.Sim == null || _gm.Sim.Mode != MatchMode.Tdm))
             {
                 float maxA = Rules.ArmorMaxHp[armorLvl];
                 float aFrac = maxA > 0f ? Mathf.Clamp01(local.DisplayArmorHp / maxA) : 0f;
@@ -1055,6 +1056,7 @@ namespace LastRing.Unity
                 amStyle.alignment = TextAnchor.MiddleCenter;
                 if (local.IsReloading)
                 {
+                    amStyle.normal.textColor = Color.white;
                     float frac = 1f - Mathf.Clamp01(
                         (ModeReloadLeft(local)) / Mathf.Max(0.01f,
                         local.DisplayGun.ReloadTime));
@@ -1062,21 +1064,36 @@ namespace LastRing.Unity
                     DrawRect(new Rect(ar.x + 6, ar.y + ar.height - 8, (ar.width - 12) * frac, 4),
                         new Color(1f, 0.85f, 0.3f));
                 }
-                else GUI.Label(ar, ammo, amStyle);
+                else
+                {
+                    // Low ammo reads amber, empty reads red — the two states
+                    // that actually need a reaction mid-fight.
+                    int magSize = Mathf.Max(1, local.DisplayGun.MagSize);
+                    amStyle.normal.textColor =
+                        local.DisplayAmmo == 0 ? new Color(1f, 0.35f, 0.3f)
+                        : local.DisplayAmmo <= magSize / 4f ? new Color(1f, 0.78f, 0.25f)
+                        : Color.white;
+                    GUI.Label(ar, ammo, amStyle);
+                }
 
-                // Utility row: grenades / medkits / credits
+                // Utility row: grenades / medkits / credits. TDM has no
+                // economy, so the cash cell is replaced by a wider pair of
+                // utility cells instead of showing a dead "$0" chip.
                 var ur = new Rect(w - 250, h - 146, 226, 28);
                 DrawPanel(ur, 0.5f);
-                DrawUtilityCell(ur.x + 4, ur.y + 4, 70, 20,
+                bool tdmHud = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
+                float cellW = tdmHud ? 105f : 70f;
+                DrawUtilityCell(ur.x + 4, ur.y + 4, cellW, 20,
                     "G " + local.DisplayGrenades,
                     local.DisplayGrenades > 0 ? new Color(0.5f, 0.95f, 0.45f)
                                               : new Color(1f, 1f, 1f, 0.35f));
-                DrawUtilityCell(ur.x + 78, ur.y + 4, 70, 20,
+                DrawUtilityCell(ur.x + 8 + cellW, ur.y + 4, cellW, 20,
                     "M " + local.DisplayMedkits,
                     local.DisplayMedkits > 0 ? new Color(1f, 0.5f, 0.55f)
                                              : new Color(1f, 1f, 1f, 0.35f));
-                DrawUtilityCell(ur.x + 152, ur.y + 4, 70, 20,
-                    "$" + local.DisplayCredits, new Color(1f, 0.85f, 0.3f));
+                if (!tdmHud)
+                    DrawUtilityCell(ur.x + 152, ur.y + 4, 70, 20,
+                        "$" + local.DisplayCredits, new Color(1f, 0.85f, 0.3f));
 
                 // Class ability chip: ability name + READY / countdown / ACTIVE
                 var abr = new Rect(w - 250, h - 208, 226, 26);
@@ -1161,6 +1178,10 @@ namespace LastRing.Unity
             if (!tdm)
                 GUI.Label(new Rect(timerX, topRect.y, 80, 44),
                     $"{secs / 60}:{secs % 60:00}", ml);
+
+            // Compass strip (CODM-style): heading ticks and cardinals under
+            // the score bar, so callouts ("NE, two enemies") have a reference.
+            DrawCompass(w, local.Yaw);
 
             // Zone status (top-right, under the pause button area)
             DrawZoneStatus(w);
@@ -1358,6 +1379,30 @@ namespace LastRing.Unity
 
         private void DrawWeaponSlots(Rect area, LocalPlayer local)
         {
+            // TDM hands every player one loadout rifle — a second "EMPTY"
+            // slot would read as a bug, so show a single wide slot instead.
+            bool tdm = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
+            if (tdm)
+            {
+                var gun = local.DisplayGun;
+                var r = new Rect(area.x, area.y, area.width, area.height);
+                DrawRect(r, new Color(1f, 0.85f, 0.3f, 0.85f));
+                var ts = new GUIStyle(_small);
+                ts.fontSize = 17;
+                ts.alignment = TextAnchor.MiddleCenter;
+                if (gun == null || gun.Base == WeaponId.None)
+                {
+                    ts.normal.textColor = new Color(1f, 1f, 1f, 0.3f);
+                    GUI.Label(r, "UNARMED", ts);
+                }
+                else
+                {
+                    ts.normal.textColor = Color.black;
+                    GUI.Label(r, gun.Def.Name.ToUpper(), ts);
+                }
+                return;
+            }
+
             float slotW = (area.width - 4f) / 2f;
             for (int i = 0; i < 2; i++)
             {
@@ -1383,6 +1428,69 @@ namespace LastRing.Unity
                     st.normal.textColor = on ? Color.black : RarityColor(gun.Rarity);
                     GUI.Label(r, gun.Def.Name.ToUpper() + "  " + (i + 1), st);
                 }
+            }
+        }
+
+        /* ================= compass ================= */
+
+        /// <summary>Slim heading tape under the score bar: ticks every 15°,
+        /// cardinals every 45°, a centre pointer and a numeric readout. Uses
+        /// the same amber accent as the rest of the combat HUD.</summary>
+        private void DrawCompass(float w, float yaw)
+        {
+            float cw = Mathf.Min(440f, w * 0.36f);
+            const float bh = 28f, span = 72f;
+            float x = w * 0.5f - cw * 0.5f;
+            float y = 60f;
+            DrawPanel(new Rect(x, y, cw, bh), 0.40f);
+
+            float heading = Mathf.Repeat(yaw, 360f);
+            int first = Mathf.FloorToInt((heading - span) / 15f) * 15;
+            int last = Mathf.CeilToInt((heading + span) / 15f) * 15;
+            for (int deg = first; deg <= last; deg += 15)
+            {
+                float rel = Mathf.DeltaAngle(heading, deg);
+                if (Mathf.Abs(rel) > span) continue;
+                float px = x + cw * 0.5f + rel / span * cw * 0.5f;
+                int norm = ((deg % 360) + 360) % 360;
+                bool major = norm % 45 == 0;
+                float th = major ? 9f : 5f;
+                DrawRect(new Rect(px - 0.75f, y + bh - 4f - th, 1.5f, th),
+                    new Color(1f, 1f, 1f, major ? 0.7f : 0.3f));
+                if (major)
+                {
+                    var s = new GUIStyle(_small);
+                    s.fontSize = 13;
+                    s.alignment = TextAnchor.MiddleCenter;
+                    s.normal.textColor = norm == 0
+                        ? Accent : new Color(1f, 1f, 1f, 0.82f);
+                    GUI.Label(new Rect(px - 22f, y, 44f, 18f),
+                        CompassLabel(norm), s);
+                }
+            }
+            // Centre pointer + numeric heading.
+            DrawRect(new Rect(x + cw * 0.5f - 1f, y + bh - 13f, 2f, 11f), Accent);
+            var hs = new GUIStyle(_small);
+            hs.fontSize = 12;
+            hs.alignment = TextAnchor.MiddleCenter;
+            hs.normal.textColor = new Color(1f, 1f, 1f, 0.55f);
+            GUI.Label(new Rect(x, y + bh + 1f, cw, 16f),
+                Mathf.RoundToInt(heading).ToString("000") + "°", hs);
+        }
+
+        private static string CompassLabel(int deg)
+        {
+            switch (deg)
+            {
+                case 0: return "N";
+                case 45: return "NE";
+                case 90: return "E";
+                case 135: return "SE";
+                case 180: return "S";
+                case 225: return "SW";
+                case 270: return "W";
+                case 315: return "NW";
+                default: return "";
             }
         }
 

@@ -315,6 +315,11 @@ namespace LastRing.Unity
             var rail = new Color(0.09f, 0.09f, 0.11f);   // picatinny rail
             var gripC = new Color(0.13f, 0.13f, 0.15f);  // polymer grip
             var glass = new Color(0.16f, 0.28f, 0.34f);  // optic lens
+            // Modern carbines ship with polymer furniture; only the shotgun
+            // and the marksman/bolt guns keep the wooden look.
+            var stock = id == WeaponId.Shotgun || id == WeaponId.Dmr
+                        || id == WeaponId.Sniper
+                ? wood : Color.Lerp(wood, body, 0.6f);
 
             // Shared: pistol grip + trigger guard read on every long gun.
             void Grip(float z)
@@ -396,7 +401,7 @@ namespace LastRing.Unity
                     GP(root, new Vector3(0f, -0.005f, -0.21f), new Vector3(0.06f, 0.075f, 0.26f),
                         body, Quaternion.identity);                        // buffer tube
                     GP(root, new Vector3(0f, -0.02f, -0.33f), new Vector3(0.07f, 0.125f, 0.20f),
-                        wood, Quaternion.identity);                        // stock
+                        stock, Quaternion.identity);                       // stock
                     GP(root, new Vector3(0f, -0.085f, -0.36f), new Vector3(0.066f, 0.045f, 0.10f),
                         gripC, Quaternion.identity);                       // buttpad
                     Rail(0.16f, 0.42f);

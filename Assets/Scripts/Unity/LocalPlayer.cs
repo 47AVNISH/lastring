@@ -63,6 +63,12 @@ namespace LastRing.Unity
         public bool Grounded;
         public bool Moving;
 
+        /// <summary>Full-speed sprint: stick pushed to the rim (touch) or
+        /// Shift (desktop) while on foot, moving and not aiming. Drives the
+        /// camera FOV kick, the lowered weapon pose and faster footsteps.</summary>
+        public bool Sprinting => !Driving && !DisplayDowned && Grounded && Moving
+                                 && InputManager.Sprint && !Aiming;
+
         /// <summary>True while riding a vehicle: the hull owns the transform,
         /// so locomotion is suspended and only free-look/cooldowns run.</summary>
         public bool Driving;

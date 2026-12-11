@@ -135,6 +135,16 @@ namespace LastRing.Unity
                 float f = Mathf.Lerp(520f, 780f, t / 0.35f);
                 return Mathf.Sin(2f * Mathf.PI * f * t) * Mathf.Exp(-t * 5f) * 0.6f;
             });
+
+            Clips["step"] = Make("step", 0.09f, (t, n) =>
+            {
+                // Boot on gravel: a short low thud plus a granular crunch.
+                float thud = Mathf.Sin(2f * Mathf.PI * 92f * t) * Mathf.Exp(-t * 30f);
+                float grit = ((float)(n * 2 - 1) * 0.55f
+                              + Mathf.Sin(2f * Mathf.PI * 1900f * t) * 0.2f)
+                             * Mathf.Exp(-t * 80f);
+                return thud * 0.85f + grit;
+            });
         }
 
         private static AudioClip Make(string name, float seconds, System.Func<float, float, float> gen)

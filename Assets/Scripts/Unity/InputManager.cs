@@ -540,91 +540,101 @@ namespace LastRing.Unity
             }
         }
 
-        /// <summary>Gyroscope look. rotationRateUnbiased is angular velocity
-        /// in DEVICE axes, so it is rotated into screen axes per the current
-        /// orientation before it becomes camera yaw (x) and pitch (y). Both
-        /// components share a sign, so one "invert" would flip the pair if a
-        /// platform ever reports the opposite landscape convention.</summary>
+        /// <summary>Gyroscope look, derived from absolute ATTITUDE deltas
+        /// instead of raw angular rates. The attitude quaternion lives in an
+        /// Earth-fixed reference frame, so a delta taken in that frame is a
+        /// real-world rotation: its component about true vertical is always
+        /// yaw, no matter how the phone is held. The pitch axis is rebuilt
+        /// every frame from where the screen currently faces (horizontal,
+        /// perpendicular to the screen normal), so a mid-match orientation
+        /// change or a 180° body turn cannot invert an axis. This replaces
+        /// the Screen.orientation table (and the gravity/rate mix, whose two
+        /// sensors report in different frames on some Android builds) — the
+        /// root of the "worked until I rotated it, then it inverted" bug.</summary>
         private static void SampleGyro()
         {
             bool want = GyroMode > 0 && SystemInfo.supportsGyroscope;
             if (Input.gyro.enabled != want)
             {
-                if (!want) { Input.gyro.enabled = false; _gyroOn = false; }
-                else { Input.gyro.enabled = true; _gyroOn = true; }
+                Input.gyro.enabled = want;
+                _gyroOn = want;
+                _gyroPrevValid = false;
             }
             if (!want || !_gyroOn) return;
-            if (GyroMode == 2 && !AimActive) return;
+            if (InputSuppressed) { _gyroPrevValid = false; return; }
+            if (GyroMode == 2 && !AimActive) { _gyroPrevValid = false; return; }
 
-            Vector3 r = Input.gyro.rotationRateUnbiased;
-            Vector2 rate;
-            // Adaptive mapping: derive the look axes from where gravity says
-            // "up" currently is, instead of trusting Screen.orientation.
-            // Yaw is the rotation about the world vertical (dot with up),
-            // pitch is the rotation about the screen-plane horizontal axis
-            // (cross of up and the screen normal). Both vectors live in the
-            // same sensor frame, so when the phone flips from portrait to
-            // landscape mid-match the axes follow it automatically — the
-            // "worked until I rotated the phone, then it inverted" bug.
-            Vector3 g = Input.gyro.gravity;
-            bool adaptive = g.sqrMagnitude > 0.25f; // sanity: sensor present
-            if (adaptive)
+            Quaternion q = Input.gyro.attitude;
+            // A zeroed quaternion appears for a frame or two right after the
+            // sensor wakes; starting from it would fling the view.
+            if (q.x == 0f && q.y == 0f && q.z == 0f && q.w == 0f) return;
+
+            if (!_gyroPrevValid) { _gyroPrev = q; _gyroPrevValid = true; return; }
+            Quaternion prev = _gyroPrev;
+            _gyroPrev = q;
+
+            // World-frame rotation this frame: q_new = dq * q_prev.
+            Quaternion dq = q * Quaternion.Inverse(prev);
+            dq.ToAngleAxis(out float deg, out Vector3 axis);
+            if (deg > 180f) deg -= 360f;
+            float mag = Mathf.Abs(deg);
+            if (mag < 0.008f) return;             // sensor idle noise
+            if (mag > 90f) return;                // teleport / garbage frame
+            Vector3 w = axis * deg;               // degrees this frame, world frame
+
+            // True vertical in the attitude frame. `gravity` is a device-space
+            // vector, so it must be rotated by the same quaternion; fall back
+            // to the device's own up only if the sensor has no reading yet.
+            Vector3 up = q * (-Input.gyro.gravity);
+            if (up.sqrMagnitude < 0.25f) up = q * Vector3.up;
+            up.Normalize();
+
+            // Pitch axis: horizontal, in the screen plane, perpendicular to
+            // the direction the screen faces. Rebuilt from the live attitude,
+            // so yawing the body rotates the axis with the player and a
+            // physical tilt always reads the same way round.
+            Vector3 face = q * Vector3.forward;                 // screen normal
+            face -= up * Vector3.Dot(face, up);
+            if (face.sqrMagnitude > 0.04f)
             {
-                Vector3 up = -g.normalized;                  // world up, device axes
-                float yawRate = -Vector3.Dot(r, up);
-                Vector3 pitchAxis = Vector3.Cross(up, Vector3.forward);
-                if (pitchAxis.sqrMagnitude > 0.04f)          // not staring straight down
-                {
-                    rate = new Vector2(yawRate,
-                        Vector3.Dot(r, pitchAxis.normalized));
-                    GyroFrame = 1;
-                }
-                else
-                {
-                    rate = FallbackRate(r);                  // phone flat — degenerate
-                    GyroFrame = 2;
-                }
+                face.Normalize();
+                GyroFrame = 3;
             }
             else
             {
-                rate = FallbackRate(r);
-                GyroFrame = 0;
+                // Phone held flat: the display's own up axis is horizontal.
+                face = q * Vector3.up;
+                face -= up * Vector3.Dot(face, up);
+                if (face.sqrMagnitude < 1e-4f) { GyroFrame = 4; return; }
+                face.Normalize();
+                GyroFrame = 4;
             }
 
-            // rate (rad/s) -> degrees this frame. Negative yaw rate when the
-            // phone turns right, positive pitch when the screen tips down:
-            // the mappings above already carry those signs.
-            LookDelta += rate * ((GyroInvert != 0 ? -1f : 1f)
-                                 * Mathf.Rad2Deg * Time.deltaTime * GyroSens);
+            Vector3 pitchAxis = Vector3.Cross(up, face);
+            float yawDeg = Vector3.Dot(w, up);
+            float pitchDeg = Vector3.Dot(w, pitchAxis);
+            GyroYaw = yawDeg / Mathf.Max(Time.deltaTime, 1e-4f);    // deg/s
+            GyroPitch = pitchDeg / Mathf.Max(Time.deltaTime, 1e-4f);
+
+            LookDelta += new Vector2(yawDeg, pitchDeg)
+                       * ((GyroInvert != 0 ? -1f : 1f) * GyroSens);
         }
 
-        /// <summary>0 = orientation fallback, 1 = gravity-adaptive, 2 =
-        /// adaptive skipped (phone flat). Diag-only, surfaces in the header
-        /// gy= field so a device log explains which mapping ran.</summary>
+        private static Quaternion _gyroPrev;
+        private static bool _gyroPrevValid;
+
+        /// <summary>3 = attitude-adaptive (screen normal), 4 = attitude flat-phone
+        /// fallback, 0 = no sensor. Diag-only (header gy= field).</summary>
         public static int GyroFrame;
 
-        /// <summary>Player-facing escape hatch if a device still reports
-        /// inverted axes: flips both gyro axes at once.</summary>
-        public static int GyroInvert;
+        /// <summary>Live gyro rates in deg/s, diag-only, so a device log shows
+        /// exactly which axis the sensor produced.</summary>
+        public static float GyroYaw;
+        public static float GyroPitch;
 
-        /// <summary>Static per-orientation mapping (the v1.10 behaviour) used
-        /// only when gravity is missing or the phone lies flat. Sign note:
-        /// turning the phone right must read as +yaw, tipping the screen top
-        /// toward the ground as +pitch (look down), matching touch/mouse.</summary>
-        private static Vector2 FallbackRate(Vector3 r)
-        {
-            switch (Screen.orientation)
-            {
-                case ScreenOrientation.LandscapeLeft:
-                    return new Vector2(-r.y, -r.x);
-                case ScreenOrientation.LandscapeRight:
-                    return new Vector2(r.y, r.x);
-                case ScreenOrientation.PortraitUpsideDown:
-                    return new Vector2(r.y, -r.x);
-                default: // Portrait
-                    return new Vector2(-r.y, r.x);
-            }
-        }
+        /// <summary>Player-facing escape hatch for a device that reports the
+        /// opposite physical axis convention: flips yaw and pitch together.</summary>
+        public static int GyroInvert;
 
         private static void SampleTouch()
         {
