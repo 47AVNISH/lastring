@@ -218,63 +218,37 @@ namespace LastRing.Unity
 
             BuildCenter(st, rng);
 
-            // Buildings — rejected-sampled so nothing overlaps the platform or
-            // another building. Each gets a palette colour, window bands, a
-            // door and a rooftop lip so it reads as a place, not a box.
-            int buildingTries = 0;
-            for (int i = 0; i < st.BuildingCount && buildingTries < 400; buildingTries++)
+            // Buildings — rejected-sampled so nothing overlaps the platform,
+            // a domination flag or another building. Three distinct typologies
+            // (glass office, ribbed warehouse, gabled villa) keep the street
+            // from reading as one box repeated.
+            int made = 0;
+            for (int tries = 0; tries < 420 && made < st.BuildingCount; tries++)
             {
-                float w = rng.Range(7f, 15f);
-                float d = rng.Range(7f, 15f);
-                float h = rng.Range(4.5f, 10f);
+                int kind = rng.Range(0, 3);
+                float w = kind == 1 ? rng.Range(11f, 17f) : rng.Range(8f, 14f);
+                float d = kind == 1 ? rng.Range(9f, 15f) : rng.Range(8f, 14f);
+                float h = kind == 0 ? rng.Range(9f, 15f)
+                        : kind == 1 ? rng.Range(5f, 7.5f)
+                        : rng.Range(4.5f, 6.5f);
                 float x = rng.Range(-half + 12f, half - 12f);
                 float z = rng.Range(-half + 12f, half - 12f);
 
                 if (Mathf.Abs(x) < 16f + w * 0.5f && Mathf.Abs(z) < 16f + d * 0.5f) continue; // centre
+                if (Rules.NearDomPoint(x, z, 5f)) continue; // keep flags fightable
+                if (NearTeamBase(x, z, 6f)) continue;       // keep spawn lanes open
                 bool clash = false;
                 foreach (var o in Obstacles)
                     if (Mathf.Abs(o.center.x - x) < (o.width + w) * 0.5f + 4f &&
                         Mathf.Abs(o.center.y - z) < (o.height + d) * 0.5f + 4f) { clash = true; break; }
                 if (clash) continue;
 
-                i++;
+                made++;
                 var col = ColorFrom(st.Buildings[rng.Range(0, st.Buildings.Length)]);
                 float byaw = rng.Range(-6f, 6f);
-                var brot = Quaternion.Euler(0f, byaw, 0f);
-                Make(PrimitiveType.Cube, "building_" + i, new Vector3(x, h * 0.5f, z),
-                    new Vector3(w, h, d), col, brot);
+                BuildBuilding(kind, made, x, z, w, d, h, byaw, col, rng);
                 AddObstacle(x, z, w + 1f, d + 1f, h);
                 buildings.Add((x, z, w, d, h, byaw));
-
-                Make(PrimitiveType.Cube, "building_lip_" + i, new Vector3(x, h + 0.25f, z),
-                    new Vector3(w + 0.7f, 0.5f, d + 0.7f), ColorFrom(0x595959), Quaternion.identity);
-
-                for (int fl = 0; fl < 2; fl++)
-                {
-                    float wy = 3.0f + fl * 3f;
-                    if (wy + 0.6f > h) break;
-                    foreach (float side in new[] { 1f, -1f })
-                    {
-                        var offZ = brot * new Vector3(0f, wy, side * (d * 0.5f + 0.03f));
-                        Make(PrimitiveType.Cube, "window",
-                            new Vector3(x + offZ.x, offZ.y, z + offZ.z),
-                            new Vector3(w * 0.76f, 1.15f, 0.1f), WindowCol, brot, 0.9f, 0.15f);
-                        var offX = brot * new Vector3(side * (w * 0.5f + 0.03f), wy, 0f);
-                        Make(PrimitiveType.Cube, "window",
-                            new Vector3(x + offX.x, offX.y, z + offX.z),
-                            new Vector3(0.1f, 1.15f, d * 0.76f), WindowCol, brot, 0.9f, 0.15f);
-                    }
-                }
-
-                bool doorOnZ = rng.NextDouble() < 0.5;
-                Vector3 doorLocal = doorOnZ
-                    ? new Vector3(0f, 1.15f, d * 0.5f + 0.04f)
-                    : new Vector3(w * 0.5f + 0.04f, 1.15f, 0f);
-                var doorOff = brot * doorLocal;
-                Make(PrimitiveType.Cube, "door_" + i,
-                    new Vector3(x + doorOff.x, doorOff.y, z + doorOff.z),
-                    doorOnZ ? new Vector3(1.7f, 2.3f, 0.1f) : new Vector3(0.1f, 2.3f, 1.7f),
-                    ColorFrom(0x4A3826), brot);
             }
 
             // Crates
@@ -283,6 +257,7 @@ namespace LastRing.Unity
                 float x = rng.Range(-half + 6f, half - 6f);
                 float z = rng.Range(-half + 6f, half - 6f);
                 if (Mathf.Abs(x) < 11f && Mathf.Abs(z) < 11f) continue; // keep centre clear
+                if (Rules.NearDomPoint(x, z, 2.5f)) continue;
                 float s = rng.Range(1.2f, 2.2f);
                 Make(PrimitiveType.Cube, "crate_" + i, new Vector3(x, s * 0.5f, z),
                     new Vector3(s, s, s), ColorFrom(CratePalette[rng.Range(0, CratePalette.Length)]),
@@ -290,18 +265,21 @@ namespace LastRing.Unity
                 AddObstacle(x, z, s + 0.6f, s + 0.6f, s);
             }
 
-            // Trees: trunk (collider) + canopy (no collider), varied greens
+            // Trees: three species (broadleaf / pine / palm). Trunks collide;
+            // every leaf layer is visual-only so bullets pass through canopies.
             for (int i = 0; i < st.TreeCount; i++)
             {
                 float x = rng.Range(-half + 5f, half - 5f);
                 float z = rng.Range(-half + 5f, half - 5f);
                 if (Mathf.Abs(x) < 13f && Mathf.Abs(z) < 13f) continue;
-                Make(PrimitiveType.Cylinder, "trunk_" + i, new Vector3(x, 1.6f, z),
-                    new Vector3(0.55f, 3.2f, 0.55f), ColorFrom(0x6B4F2E), Quaternion.identity);
-                Make(PrimitiveType.Sphere, "canopy_" + i, new Vector3(x, 4.6f, z),
-                    new Vector3(4.4f, 3.6f, 4.4f),
-                    ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
-                    Quaternion.identity, 0.3f);
+                if (Rules.NearDomPoint(x, z, 4f)) continue;
+                if (NearTeamBase(x, z, 5f)) continue;
+                int species = id == MapId.Harbor
+                        ? (rng.NextDouble() < 0.5 ? 2 : 0)
+                        : id == MapId.Ridge
+                        ? (rng.NextDouble() < 0.55 ? 1 : 0)
+                        : (rng.NextDouble() < 0.32 ? 1 : 0);
+                BuildTree(species, x, z, st, rng);
                 trees.Add(new Vector3(x, 0f, z));
             }
 
@@ -355,16 +333,9 @@ namespace LastRing.Unity
                     Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.1f);
             }
 
-            for (int i = 0; i < 16; i++)
-            {
-                float x = rng.Range(-half - 130f, half + 130f);
-                float z = rng.Range(-half - 130f, half + 130f);
-                float s = rng.Range(26f, 70f);
-                MakeDecal(PrimitiveType.Sphere, "cloud_" + i,
-                    new Vector3(x, rng.Range(70f, 120f), z),
-                    new Vector3(s, s * 0.28f, s * rng.Range(0.7f, 1.3f)),
-                    new Color(1f, 1f, 1f, 1f), Quaternion.identity, 0.95f);
-            }
+            // No procedural cloud spheres: at the sizes needed to read as
+            // clouds they became huge floating eggs against the sky gradient.
+            // The skybox sun + haze does the job cleanly on a phone.
 
             if (st.Lamps)
             {
@@ -435,17 +406,389 @@ namespace LastRing.Unity
                 }
             }
 
-            foreach (var t in trees)
+            // Street furniture: dumpsters, jersey barriers and planters
+            // tucked against building fronts — the "lived-in city" read.
+            foreach (var bb in buildings)
             {
-                float s = rng.Range(2.6f, 3.6f);
-                Make(PrimitiveType.Sphere, "canopy_top",
-                    t + new Vector3(rng.Range(-0.4f, 0.4f), 6.4f, rng.Range(-0.4f, 0.4f)),
-                    new Vector3(s, s * 0.8f, s),
-                    ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
-                    Quaternion.identity, 0.3f);
+                var brot = Quaternion.Euler(0f, bb.yaw, 0f);
+                float px = bb.x, pz = bb.z;
+                bool placed = false;
+                for (int tries = 0; tries < 6 && !placed; tries++)
+                {
+                    var off = brot * new Vector3(
+                        rng.Range(-bb.w * 0.34f, bb.w * 0.34f),
+                        0f, bb.d * 0.5f + rng.Range(1.7f, 2.6f));
+                    px = bb.x + off.x;
+                    pz = bb.z + off.z;
+                    if (Mathf.Abs(px) > half - 5f || Mathf.Abs(pz) > half - 5f) continue;
+                    if (Rules.NearDomPoint(px, pz, 2f)) continue;
+                    bool clash = false;
+                    foreach (var o in Obstacles)
+                        if (px > o.xMin - 1f && px < o.xMax + 1f &&
+                            pz > o.yMin - 1f && pz < o.yMax + 1f) { clash = true; break; }
+                    placed = !clash;
+                }
+                if (!placed) continue;
+
+                int pick = rng.Range(0, 3);
+                if (pick == 0)
+                {
+                    var body = ColorFrom(rng.NextDouble() < 0.5 ? 0x2E5B46 : 0x4A5A66);
+                    Make(PrimitiveType.Cube, "dumpster", new Vector3(px, 0.7f, pz),
+                        new Vector3(2.3f, 1.4f, 1.25f), body, brot, 0.5f, 0.35f);
+                    MakeDecal(PrimitiveType.Cube, "dumpster_lid", new Vector3(px, 1.45f, pz),
+                        new Vector3(2.4f, 0.12f, 1.35f), Mul(body, 0.8f), brot, 0.4f, 0.4f);
+                    AddObstacle(px, pz, 2.5f, 1.5f, 1.45f);
+                }
+                else if (pick == 1)
+                {
+                    Make(PrimitiveType.Cube, "jersey", new Vector3(px, 0.55f, pz),
+                        new Vector3(2.8f, 1.1f, 0.72f), ColorFrom(0xB9B4AA), brot);
+                    Make(PrimitiveType.Cube, "jersey_base", new Vector3(px, 0.14f, pz),
+                        new Vector3(3.0f, 0.28f, 0.95f), ColorFrom(0x9C978D), brot);
+                    AddObstacle(px, pz, 3.0f, 0.95f, 1.1f);
+                }
+                else
+                {
+                    Make(PrimitiveType.Cube, "planter", new Vector3(px, 0.42f, pz),
+                        new Vector3(1.7f, 0.84f, 1.7f), ColorFrom(0x8B8579), brot);
+                    MakeDecal(PrimitiveType.Sphere, "planter_leaf",
+                        new Vector3(px, 1.15f, pz), new Vector3(1.7f, 1.15f, 1.7f),
+                        ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
+                        Quaternion.identity, 0.3f);
+                    AddObstacle(px, pz, 1.9f, 1.9f, 0.84f);
+                }
             }
 
             StaticBatchingUtility.Combine(_root.gameObject);
+        }
+
+        /* ================================================================
+         *  Building + tree kit
+         * ================================================================ */
+
+        private static Color Mul(Color c, float f) => new Color(c.r * f, c.g * f, c.b * f, c.a);
+
+        /// <summary>One part of a building, placed in its local frame
+        /// (origin = footprint centre at ground level). Visual-only unless
+        /// <paramref name="solid"/>, so window frames add no physics cost.</summary>
+        private static void P(string name, Vector3 basePos, Quaternion rot,
+            Vector3 local, Vector3 size, Color c,
+            float smooth = -1f, float metal = 0f)
+        {
+            MakeDecal(PrimitiveType.Cube, name, basePos + rot * local, size, c, rot, smooth, metal);
+        }
+
+        /// <summary>Glass office tower: floor bands, full-height glazing with
+        /// mullions, corner pilasters, a shopfront awning and a parapet roof.</summary>
+        private static void BuildOffice(Vector3 b, Quaternion rot, float w, float d, float h,
+            Color col, Prng rng)
+        {
+            var dark = Mul(col, 0.74f);
+            var glass = ColorFrom(0x22384C);
+            var frame = ColorFrom(0x99A2AC);
+            var concrete = ColorFrom(0x70757C);
+
+            foreach (float sx in new[] { -1f, 1f })
+                foreach (float sz in new[] { -1f, 1f })
+                    P("pilaster", b, rot,
+                        new Vector3(sx * (w * 0.5f - 0.2f), h * 0.5f, sz * (d * 0.5f - 0.2f)),
+                        new Vector3(0.95f, h, 0.95f), dark);
+
+            for (int f = 0; f * 3.1f + 3.0f < h; f++)
+            {
+                float gy = 1.95f + f * 3.1f;
+                float by = 3.15f + f * 3.1f;
+                P("band", b, rot, new Vector3(0f, by, 0f),
+                    new Vector3(w + 0.55f, 0.28f, d + 0.55f), concrete);
+                P("glass_f", b, rot, new Vector3(0f, gy, d * 0.5f + 0.07f),
+                    new Vector3(w * 0.86f, 1.9f, 0.14f), glass, 0.92f, 0.45f);
+                P("glass_b", b, rot, new Vector3(0f, gy, -d * 0.5f - 0.07f),
+                    new Vector3(w * 0.86f, 1.9f, 0.14f), glass, 0.92f, 0.45f);
+                P("glass_l", b, rot, new Vector3(-w * 0.5f - 0.07f, gy, 0f),
+                    new Vector3(0.14f, 1.9f, d * 0.86f), glass, 0.92f, 0.45f);
+                P("glass_r", b, rot, new Vector3(w * 0.5f + 0.07f, gy, 0f),
+                    new Vector3(0.14f, 1.9f, d * 0.86f), glass, 0.92f, 0.45f);
+
+                int mull = Mathf.Max(2, Mathf.RoundToInt(w / 2.4f));
+                for (int m = 1; m < mull; m++)
+                {
+                    float mx = -w * 0.43f + m * (w * 0.86f / mull);
+                    P("mullion", b, rot, new Vector3(mx, gy, d * 0.5f + 0.14f),
+                        new Vector3(0.09f, 1.92f, 0.1f), frame);
+                    P("mullion", b, rot, new Vector3(mx, gy, -d * 0.5f - 0.14f),
+                        new Vector3(0.09f, 1.92f, 0.1f), frame);
+                }
+            }
+
+            // Shopfront: door, awning on posts, sign board.
+            P("door", b, rot, new Vector3(0f, 1.35f, d * 0.5f + 0.1f),
+                new Vector3(2.5f, 2.7f, 0.14f), ColorFrom(0x1C262E), 0.9f, 0.35f);
+            P("awning", b, rot, new Vector3(0f, 3.12f, d * 0.5f + 1.0f),
+                new Vector3(4.2f, 0.18f, 2.0f), ColorFrom(0xC2622C), 0.45f, 0.15f);
+            P("awning_lip", b, rot, new Vector3(0f, 3.02f, d * 0.5f + 1.92f),
+                new Vector3(4.2f, 0.1f, 0.12f), ColorFrom(0x8E441C));
+            P("post", b, rot, new Vector3(-1.95f, 1.55f, d * 0.5f + 1.75f),
+                new Vector3(0.16f, 3.1f, 0.16f), frame);
+            P("post", b, rot, new Vector3(1.95f, 1.55f, d * 0.5f + 1.75f),
+                new Vector3(0.16f, 3.1f, 0.16f), frame);
+            P("sign", b, rot, new Vector3(0f, 3.6f, d * 0.5f + 0.14f),
+                new Vector3(3.5f, 0.8f, 0.14f),
+                ColorFrom(rng.NextDouble() < 0.5 ? 0x2F8F8A : 0xB24A3C), 0.5f, 0.2f);
+
+            // Parapet roof + a mechanical yard.
+            P("parapet_f", b, rot, new Vector3(0f, h + 0.45f, d * 0.5f - 0.12f),
+                new Vector3(w + 0.4f, 0.9f, 0.28f), dark);
+            P("parapet_b", b, rot, new Vector3(0f, h + 0.45f, -d * 0.5f + 0.12f),
+                new Vector3(w + 0.4f, 0.9f, 0.28f), dark);
+            P("parapet_l", b, rot, new Vector3(-w * 0.5f + 0.12f, h + 0.45f, 0f),
+                new Vector3(0.28f, 0.9f, d + 0.4f), dark);
+            P("parapet_r", b, rot, new Vector3(w * 0.5f - 0.12f, h + 0.45f, 0f),
+                new Vector3(0.28f, 0.9f, d + 0.4f), dark);
+            P("roof_cap", b, rot, new Vector3(0f, h + 0.92f, d * 0.5f - 0.12f),
+                new Vector3(w + 0.62f, 0.12f, 0.42f), concrete);
+
+            float ox = rng.Range(-w * 0.28f, w * 0.28f);
+            float oz = rng.Range(-d * 0.28f, d * 0.28f);
+            P("roof_ac", b, rot, new Vector3(ox, h + 1.35f, oz),
+                new Vector3(2.2f, 1.0f, 1.6f), ColorFrom(0xA8AEB5), 0.35f, 0.5f);
+            P("roof_louvre", b, rot, new Vector3(ox, h + 1.9f, oz),
+                new Vector3(2.0f, 0.14f, 1.4f), ColorFrom(0x6D737A), 0.3f, 0.6f);
+            if (rng.NextDouble() < 0.6)
+                P("roof_vent", b, rot, new Vector3(-ox, h + 1.5f, -oz),
+                    new Vector3(0.7f, 1.6f, 0.7f), ColorFrom(0x828990), 0.3f, 0.6f);
+        }
+
+        /// <summary>Ribbed warehouse: corrugated panels, a roller door,
+        /// skylight strips and a wide low roof.</summary>
+        private static void BuildWarehouse(Vector3 b, Quaternion rot, float w, float d, float h,
+            Color col, Prng rng)
+        {
+            var dark = Mul(col, 0.76f);
+            var steel = ColorFrom(0x59616A);
+            var plinth = ColorFrom(0x5A5E63);
+
+            P("plinth", b, rot, new Vector3(0f, 0.45f, 0f),
+                new Vector3(w + 0.3f, 0.9f, d + 0.3f), plinth);
+
+            for (float rx = -w * 0.5f + 1.0f; rx <= w * 0.5f - 0.6f; rx += 1.8f)
+            {
+                P("rib", b, rot, new Vector3(rx, h * 0.55f, d * 0.5f + 0.06f),
+                    new Vector3(0.16f, h - 1.2f, 0.14f), dark, 0.3f, 0.35f);
+                P("rib", b, rot, new Vector3(rx, h * 0.55f, -d * 0.5f - 0.06f),
+                    new Vector3(0.16f, h - 1.2f, 0.14f), dark, 0.3f, 0.35f);
+            }
+            for (float rz = -d * 0.5f + 1.0f; rz <= d * 0.5f - 0.6f; rz += 1.8f)
+            {
+                P("rib", b, rot, new Vector3(w * 0.5f + 0.06f, h * 0.55f, rz),
+                    new Vector3(0.14f, h - 1.2f, 0.16f), dark, 0.3f, 0.35f);
+                P("rib", b, rot, new Vector3(-w * 0.5f - 0.06f, h * 0.55f, rz),
+                    new Vector3(0.14f, h - 1.2f, 0.16f), dark, 0.3f, 0.35f);
+            }
+
+            // Roof slab + skylights.
+            P("roof", b, rot, new Vector3(0f, h + 0.14f, 0f),
+                new Vector3(w + 1.2f, 0.3f, d + 1.2f), steel, 0.25f, 0.3f);
+            for (int i = -1; i <= 1; i++)
+                P("skylight", b, rot, new Vector3(i * w * 0.29f, h + 0.33f, 0f),
+                    new Vector3(w * 0.17f, 0.1f, d * 0.58f),
+                    new Color(0.62f, 0.78f, 0.86f), 0.95f, 0.2f);
+            P("ridge", b, rot, new Vector3(0f, h + 0.55f, 0f),
+                new Vector3(w * 0.62f, 0.55f, 0.9f), dark, 0.3f, 0.4f);
+
+            // Roller door + slats + loading canopy.
+            P("roller", b, rot, new Vector3(0f, 2.0f, d * 0.5f + 0.09f),
+                new Vector3(4.6f, 4.0f, 0.16f), ColorFrom(0x3E454D), 0.35f, 0.4f);
+            for (int s = 0; s < 4; s++)
+                P("slat", b, rot, new Vector3(0f, 0.55f + s * 0.95f, d * 0.5f + 0.18f),
+                    new Vector3(4.4f, 0.07f, 0.1f), ColorFrom(0x6C747D));
+            P("canopy", b, rot, new Vector3(0f, 4.35f, d * 0.5f + 1.05f),
+                new Vector3(5.6f, 0.16f, 2.1f), steel, 0.3f, 0.4f);
+            P("canopy_lip", b, rot, new Vector3(0f, 4.24f, d * 0.5f + 2.05f),
+                new Vector3(5.6f, 0.14f, 0.1f), ColorFrom(0x2E353C));
+        }
+
+        /// <summary>Gabled villa: stone plinth, framed windows, a porch and a
+        /// pitched roof with a balcony — the residential read.</summary>
+        private static void BuildVilla(Vector3 b, Quaternion rot, float w, float d, float h,
+            Color col, Prng rng)
+        {
+            var stone = ColorFrom(0xA79F92);
+            var frame = ColorFrom(0xE4DED2);
+            var roof = ColorFrom(0x55463F);
+            var glass = ColorFrom(0x2A3C4C);
+
+            P("plinth", b, rot, new Vector3(0f, 0.55f, 0f),
+                new Vector3(w + 0.2f, 1.1f, d + 0.2f), stone);
+
+            for (int floor = 0; floor < 2; floor++)
+            {
+                float wy = 2.3f + floor * 2.2f;
+                if (wy + 0.8f > h) break;
+                for (int wi = -1; wi <= 1; wi += 2)
+                {
+                    float wx = wi * w * 0.26f;
+                    P("window", b, rot, new Vector3(wx, wy, d * 0.5f + 0.08f),
+                        new Vector3(1.4f, 1.5f, 0.1f), glass, 0.9f, 0.3f);
+                    P("win_top", b, rot, new Vector3(wx, wy + 0.8f, d * 0.5f + 0.12f),
+                        new Vector3(1.6f, 0.1f, 0.16f), frame);
+                    P("win_bot", b, rot, new Vector3(wx, wy - 0.8f, d * 0.5f + 0.12f),
+                        new Vector3(1.6f, 0.1f, 0.16f), frame);
+                    P("win_l", b, rot, new Vector3(wx - 0.75f, wy, d * 0.5f + 0.12f),
+                        new Vector3(0.1f, 1.6f, 0.16f), frame);
+                    P("win_r", b, rot, new Vector3(wx + 0.75f, wy, d * 0.5f + 0.12f),
+                        new Vector3(0.1f, 1.6f, 0.16f), frame);
+                    P("sill", b, rot, new Vector3(wx, wy - 0.87f, d * 0.5f + 0.22f),
+                        new Vector3(1.7f, 0.1f, 0.34f), stone);
+                }
+            }
+
+            P("door", b, rot, new Vector3(0f, 1.25f, d * 0.5f + 0.09f),
+                new Vector3(1.3f, 2.4f, 0.14f), ColorFrom(0x4A3423));
+            P("door_frame", b, rot, new Vector3(0f, 2.55f, d * 0.5f + 0.14f),
+                new Vector3(1.8f, 0.16f, 0.2f), frame);
+            P("porch", b, rot, new Vector3(0f, 2.72f, d * 0.5f + 0.95f),
+                new Vector3(3.6f, 0.16f, 1.9f), stone);
+            P("porch_post", b, rot, new Vector3(-1.6f, 1.36f, d * 0.5f + 1.7f),
+                new Vector3(0.16f, 2.72f, 0.16f), frame);
+            P("porch_post", b, rot, new Vector3(1.6f, 1.36f, d * 0.5f + 1.7f),
+                new Vector3(0.16f, 2.72f, 0.16f), frame);
+
+            // Pitched roof: two slabs meeting at a ridge along Z.
+            const float pitch = 34f;
+            float slabLen = w * 0.5f / Mathf.Cos(pitch * Mathf.Deg2Rad) + 1.0f;
+            MakeDecal(PrimitiveType.Cube, "roof_l",
+                b + rot * new Vector3(-w * 0.25f, h + 0.55f, 0f),
+                new Vector3(slabLen, 0.18f, d + 1.5f), roof,
+                rot * Quaternion.Euler(0f, 0f, pitch));
+            MakeDecal(PrimitiveType.Cube, "roof_r",
+                b + rot * new Vector3(w * 0.25f, h + 0.55f, 0f),
+                new Vector3(slabLen, 0.18f, d + 1.5f), roof,
+                rot * Quaternion.Euler(0f, 0f, -pitch));
+            P("ridge", b, rot, new Vector3(0f, h + 1.18f, 0f),
+                new Vector3(0.3f, 0.26f, d + 1.7f), Mul(roof, 0.8f));
+
+            // Balcony on the front face.
+            if (h > 5.4f)
+            {
+                P("balcony", b, rot, new Vector3(0f, 3.45f, d * 0.5f + 0.7f),
+                    new Vector3(w * 0.56f, 0.16f, 1.5f), stone);
+                for (int i = -3; i <= 3; i++)
+                    P("rail_post", b, rot,
+                        new Vector3(i * w * 0.08f, 3.9f, d * 0.5f + 1.38f),
+                        new Vector3(0.08f, 0.9f, 0.08f), frame);
+                P("rail", b, rot, new Vector3(0f, 4.36f, d * 0.5f + 1.38f),
+                    new Vector3(w * 0.56f, 0.09f, 0.14f), frame);
+            }
+
+            P("chimney", b, rot, new Vector3(w * 0.3f, h + 0.9f, -d * 0.22f),
+                new Vector3(0.9f, 1.6f, 0.9f), Mul(stone, 0.82f));
+        }
+
+        private static void BuildBuilding(int kind, int idx, float x, float z,
+            float w, float d, float h, float yaw, Color col, Prng rng)
+        {
+            var b = new Vector3(x, 0f, z);
+            var rot = Quaternion.Euler(0f, yaw, 0f);
+            Make(PrimitiveType.Cube, "building_" + idx, new Vector3(x, h * 0.5f, z),
+                new Vector3(w, h, d), col, rot);
+            if (kind == 0) BuildOffice(b, rot, w, d, h, col, rng);
+            else if (kind == 1) BuildWarehouse(b, rot, w, d, h, col, rng);
+            else BuildVilla(b, rot, w, d, h, col, rng);
+        }
+
+        /// <summary>0 = broadleaf, 1 = pine, 2 = palm. Only the trunk is
+        /// solid: leaf layers are decals so bullets and sight lines pass.</summary>
+        private static void BuildTree(int species, float x, float z, Style st, Prng rng)
+        {
+            var b = new Vector3(x, 0f, z);
+            var bark = ColorFrom(0x6B4F2E);
+            var leaf = ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]);
+
+            if (species == 2) // palm
+            {
+                float leanX = rng.Range(-0.75f, 0.75f);
+                float leanZ = rng.Range(-0.75f, 0.75f);
+                for (int s = 0; s < 5; s++)
+                {
+                    float sy = 0.65f + s * 1.15f;
+                    Make(PrimitiveType.Cylinder, "palm_trunk",
+                        new Vector3(x + leanX * s * 0.22f, sy, z + leanZ * s * 0.22f),
+                        new Vector3(0.44f - s * 0.035f, 1.2f, 0.44f - s * 0.035f),
+                        bark, Quaternion.Euler(leanZ * 5f, 0f, -leanX * 5f));
+                }
+                AddObstacle(x, z, 0.9f, 0.9f, 4.2f);
+                float topX = x + leanX * 1.05f, topZ = z + leanZ * 1.05f;
+                for (int f = 0; f < 7; f++)
+                {
+                    float ang = f * (360f / 7f) + rng.Range(-8f, 8f);
+                    var yaw = Quaternion.Euler(0f, ang, 0f);
+                    var frondRot = yaw * Quaternion.Euler(-20f, 0f, 0f);
+                    MakeDecal(PrimitiveType.Cube, "frond",
+                        new Vector3(topX, 6.1f, topZ) + yaw * Vector3.forward * 1.55f,
+                        new Vector3(0.72f, 0.07f, 3.4f),
+                        Color.Lerp(leaf, ColorFrom(0x2F6B2A), rng.Range(0f, 0.45f)),
+                        frondRot, 0.35f);
+                }
+                MakeDecal(PrimitiveType.Sphere, "palm_nut",
+                    new Vector3(topX + 0.35f, 5.75f, topZ), Vector3.one * 0.5f,
+                    ColorFrom(0x6B5A2A), Quaternion.identity, 0.4f);
+                return;
+            }
+
+            if (species == 1) // pine
+            {
+                float th = rng.Range(2.6f, 3.4f);
+                Make(PrimitiveType.Cylinder, "pine_trunk",
+                    new Vector3(x, th * 0.5f, z), new Vector3(0.5f, th, 0.5f),
+                    bark, Quaternion.identity);
+                AddObstacle(x, z, 0.8f, 0.8f, th);
+                int layers = 4 + rng.Range(0, 2);
+                for (int i = 0; i < layers; i++)
+                {
+                    float r = 3.0f - i * 0.48f;
+                    MakeDecal(PrimitiveType.Sphere, "pine_canopy",
+                        new Vector3(x, th * 0.75f + i * 1.05f, z),
+                        new Vector3(r * 2f, 1.5f, r * 2f),
+                        Color.Lerp(leaf, ColorFrom(0x28502A), i * 0.06f),
+                        Quaternion.identity, 0.3f);
+                }
+                MakeDecal(PrimitiveType.Sphere, "pine_tip",
+                    new Vector3(x, th * 0.75f + layers * 1.05f + 0.35f, z),
+                    new Vector3(1.0f, 1.2f, 1.0f), leaf, Quaternion.identity, 0.3f);
+                return;
+            }
+
+            // Broadleaf: tapered trunk, three offset canopy blobs, bushes.
+            float h = rng.Range(3.1f, 3.9f);
+            Make(PrimitiveType.Cylinder, "trunk",
+                new Vector3(x, h * 0.5f, z), new Vector3(0.66f, h, 0.66f),
+                bark, Quaternion.identity);
+            Make(PrimitiveType.Cylinder, "trunk_top",
+                new Vector3(x, h + 0.55f, z), new Vector3(0.4f, 1.3f, 0.4f),
+                bark, Quaternion.identity);
+            AddObstacle(x, z, 0.95f, 0.95f, h);
+
+            int blobs = 3 + rng.Range(0, 2);
+            for (int i = 0; i < blobs; i++)
+            {
+                float bx = rng.Range(-1.5f, 1.5f);
+                float bz = rng.Range(-1.5f, 1.5f);
+                float by = h + 1.4f + i * 0.7f;
+                float s = 3.9f - i * 0.55f;
+                MakeDecal(PrimitiveType.Sphere, "canopy",
+                    new Vector3(x + bx, by, z + bz),
+                    new Vector3(s, s * 0.78f, s),
+                    Color.Lerp(leaf, ColorFrom(0x2E5F2A), rng.Range(0f, 0.35f)),
+                    Quaternion.identity, 0.28f);
+            }
+            MakeDecal(PrimitiveType.Sphere, "canopy_top",
+                new Vector3(x, h + 4.1f, z), new Vector3(2.3f, 1.8f, 2.3f),
+                Color.Lerp(leaf, Color.white, 0.16f), Quaternion.identity, 0.28f);
+            for (int i = 0; i < 2; i++)
+                MakeDecal(PrimitiveType.Sphere, "bush",
+                    new Vector3(x + rng.Range(-1.8f, 1.8f), 0.45f, z + rng.Range(-1.8f, 1.8f)),
+                    new Vector3(1.8f, 1.1f, 1.8f), Mul(leaf, 0.78f), Quaternion.identity, 0.3f);
         }
 
         /// <summary>The map's signature centrepiece. All four are readable from
@@ -631,6 +974,17 @@ namespace LastRing.Unity
             tex.SetPixels32(pixels);
             tex.Apply(true);
             return tex;
+        }
+
+        /// <summary>Keep procedurally scattered geometry out of the two team
+        /// spawn lanes (x = ±(MapHalfSize-16), |z| &lt; 16). A tree canopy
+        /// directly over a spawn looks like a floating ball in first person,
+        /// and a building there would wall the base in.</summary>
+        private static bool NearTeamBase(float x, float z, float margin)
+        {
+            float bx = Rules.MapHalfSize - 16f;
+            return Mathf.Abs(z) < 16f + margin
+                && Mathf.Abs(x) > bx - 10f - margin;
         }
 
         private static void AddObstacle(float x, float z, float w, float d, float top)

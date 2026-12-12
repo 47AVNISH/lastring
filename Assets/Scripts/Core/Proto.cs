@@ -310,6 +310,9 @@ namespace LastRing.Core
             // construction site — writer and reader — assigns these explicitly.)
             public int VehicleId;
             public int VehicleSeat;
+
+            // Gun Game promotion tier (0 = first ladder weapon).
+            public byte GunTier;
         }
 
         private static void WriteGun(ByteWriter w, WeaponInstance g)
@@ -350,9 +353,20 @@ namespace LastRing.Core
             public bool Active;   // false = wreck
         }
 
+        /// <summary>One Domination flag as clients see it: owner (255 =
+        /// neutral) and capture progress 0..100 toward the capturing team.</summary>
+        public struct SnapDomPoint
+        {
+            public byte Owner;
+            public byte Progress;
+            public byte Capturing;   // team currently filling the bar (255 = none)
+        }
+
         public static byte[] Snapshot(float matchTime, GameState state,
             IReadOnlyList<SnapPlayer> players, IReadOnlyList<SnapGrenade> grenades = null,
-            IReadOnlyList<SnapVehicle> vehicles = null)
+            IReadOnlyList<SnapVehicle> vehicles = null,
+            IReadOnlyList<SnapDomPoint> dom = null,
+            int domScoreA = 0, int domScoreB = 0)
         {
             var w = new ByteWriter();
             w.F32(matchTime);
@@ -390,7 +404,20 @@ namespace LastRing.Core
                 w.U8(p.RevivePct);
                 w.U8(p.VehicleId < 0 ? (byte)255 : (byte)p.VehicleId);
                 w.U8(p.VehicleSeat < 0 ? (byte)255 : (byte)p.VehicleSeat);
+                w.U8(p.GunTier);
             }
+
+            // Domination state: three flags + the running score. Always
+            // present (zeros in other modes) so the reader stays branch-free.
+            w.U8(3);
+            for (int i = 0; i < 3; i++)
+            {
+                w.U8(dom != null && i < dom.Count ? dom[i].Owner : (byte)255);
+                w.U8(dom != null && i < dom.Count ? dom[i].Progress : (byte)0);
+                w.U8(dom != null && i < dom.Count ? dom[i].Capturing : (byte)255);
+            }
+            w.I32(domScoreA);
+            w.I32(domScoreB);
 
             int ng = grenades?.Count ?? 0;
             w.U8((byte)ng);
@@ -417,6 +444,15 @@ namespace LastRing.Core
         public static void ReadSnapshot(byte[] p, out float matchTime, out GameState state,
             out List<SnapPlayer> players, out List<SnapGrenade> grenades,
             out List<SnapVehicle> vehicles)
+        {
+            ReadSnapshot(p, out matchTime, out state, out players, out grenades,
+                out vehicles, out _, out _, out _);
+        }
+
+        public static void ReadSnapshot(byte[] p, out float matchTime, out GameState state,
+            out List<SnapPlayer> players, out List<SnapGrenade> grenades,
+            out List<SnapVehicle> vehicles, out List<SnapDomPoint> dom,
+            out int domScoreA, out int domScoreB)
         {
             var r = new ByteReader(p);
             matchTime = r.F32();
@@ -459,8 +495,16 @@ namespace LastRing.Core
                 sp.VehicleId = veh == 255 ? -1 : veh;
                 byte seat = r.U8();
                 sp.VehicleSeat = seat == 255 ? -1 : seat;
+                sp.GunTier = r.U8();
                 players.Add(sp);
             }
+
+            dom = new List<SnapDomPoint>(3);
+            int nd = r.U8();
+            for (int i = 0; i < nd; i++)
+                dom.Add(new SnapDomPoint { Owner = r.U8(), Progress = r.U8(), Capturing = r.U8() });
+            domScoreA = r.I32();
+            domScoreB = r.I32();
 
             grenades = new List<SnapGrenade>();
             int ng = r.U8();

@@ -51,6 +51,9 @@ namespace LastRing.Core
         public float LastContact;       // timeout tracking
         public float DamageDealt;
 
+        // Gun Game: kills promote you one ladder step (0 = first weapon).
+        public byte GunTier;
+
         // DBNO — knocked down but not out: bleeding until a teammate revives.
         public bool Downed;
         public float BleedLeft;         // seconds until bleed-out death
@@ -540,6 +543,92 @@ namespace LastRing.Core
             return n;
         }
 
+        /* ---------------- Domination ---------------- */
+
+        /// <summary>One control flag. Owner is 255 while neutral. Progress
+        /// runs 0..1 toward <see cref="Capturing"/> and is reset when a flag
+        /// flips; contested flags neither gain nor lose.</summary>
+        public struct CapturePoint
+        {
+            public float X, Z;
+            public byte Owner;
+            public float Progress;
+            public byte Capturing;   // 0 Alpha, 1 Bravo, 255 none
+            public bool Contested;
+        }
+
+        public readonly CapturePoint[] Points =
+        {
+            new CapturePoint { X = Rules.DomPointAX, Z = Rules.DomPointAZ,
+                               Owner = 255, Capturing = 255 },
+            new CapturePoint { X = Rules.DomPointBX, Z = Rules.DomPointBZ,
+                               Owner = 255, Capturing = 255 },
+            new CapturePoint { X = Rules.DomPointCX, Z = Rules.DomPointCZ,
+                               Owner = 255, Capturing = 255 },
+        };
+
+        private float _domA, _domB;
+        public int DomScoreA => (int)_domA;
+        public int DomScoreB => (int)_domB;
+
+        /// <summary>Capture-point control tick: presence flips neutral flags,
+        /// enemies stall/roll back an owned flag, and every held flag pays
+        /// score once per second.</summary>
+        private void TickDomination(float dt)
+        {
+            for (int i = 0; i < Points.Length; i++)
+            {
+                var pt = Points[i];
+                int ca = 0, cb = 0;
+                foreach (var p in Players)
+                {
+                    if (!p.Connected || !p.Alive || p.Downed) continue;
+                    float dx = p.X - pt.X, dz = p.Z - pt.Z;
+                    if (dx * dx + dz * dz > Rules.DomCaptureRadiusSq) continue;
+                    if (p.Team == Team.Alpha) ca++; else cb++;
+                }
+
+                pt.Contested = ca > 0 && cb > 0;
+                int press = ca > cb ? 0 : cb > ca ? 1 : -1;
+
+                if (press < 0)
+                {
+                    // Empty or fully contested: capture meter bleeds off.
+                    pt.Progress = Math.Max(0f, pt.Progress - dt * 0.6f / Rules.DomCaptureSec);
+                    if (ca == 0 && cb == 0) pt.Capturing = 255;
+                }
+                else if (pt.Owner == press)
+                {
+                    // Held by the pressing team — clear any enemy progress.
+                    pt.Progress = Math.Max(0f, pt.Progress - dt * 1.5f / Rules.DomCaptureSec);
+                    if (pt.Progress <= 0f) pt.Capturing = 255;
+                }
+                else
+                {
+                    if (pt.Capturing != press) { pt.Capturing = (byte)press; pt.Progress = 0f; }
+                    int n = Math.Max(ca, cb);
+                    // More bodies = faster flip, but one player always works.
+                    pt.Progress += dt * (1f + 0.35f * (n - 1)) / Rules.DomCaptureSec;
+                    if (pt.Progress >= 1f)
+                    {
+                        pt.Owner = (byte)press;
+                        pt.Progress = 0f;
+                        pt.Capturing = 255;
+                    }
+                }
+                Points[i] = pt;
+            }
+
+            int ownedA = 0, ownedB = 0;
+            foreach (var pt in Points)
+            {
+                if (pt.Owner == 0) ownedA++;
+                else if (pt.Owner == 1) ownedB++;
+            }
+            _domA += dt * ownedA * Rules.DomScorePerPoint;
+            _domB += dt * ownedB * Rules.DomScorePerPoint;
+        }
+
         public bool CanStart => State == GameState.Lobby && (Solo
             ? CountTeam(Team.Alpha) + CountTeam(Team.Bravo) >= 1
             : CountTeam(Team.Alpha) >= 1 && CountTeam(Team.Bravo) >= 1);
@@ -562,10 +651,13 @@ namespace LastRing.Core
             {
                 if (!p.Connected) continue;
                 p.ResetForMatch(0f, 0f, p.Team);
-                if (Mode == MatchMode.Tdm)
+                if (Rules.IsRespawnMode(Mode))
                 {
                     p.ArmorLevel = 1;
                     p.ArmorHp = Rules.ArmorMaxHp[1];
+                    p.GunTier = 0;
+                    if (Mode == MatchMode.GunGame)
+                        p.Gun1 = WeaponInstance.Create(Rules.GunGameWeapon(0));
                     PlaceTdmSpawn(p, rng);
                 }
                 else PlaceSpawn(p, rng);
@@ -578,7 +670,18 @@ namespace LastRing.Core
             _zoneTickAcc = 0f;
             _airdropSeq = 0;
             _nextAirdropAt = Rules.AirdropFirstAt;
-            if (Mode != MatchMode.Tdm) GenerateVehicles();
+            _domA = 0f;
+            _domB = 0f;
+            for (int i = 0; i < Points.Length; i++)
+            {
+                var pt = Points[i];
+                pt.Owner = 255;
+                pt.Progress = 0f;
+                pt.Capturing = 255;
+                pt.Contested = false;
+                Points[i] = pt;
+            }
+            if (Mode == MatchMode.Royale) GenerateVehicles();
             OnMatchStart?.Invoke();
         }
 
@@ -689,16 +792,16 @@ namespace LastRing.Core
             // Airdrops: host-scheduled crates parachuting into the zone.
             // (Clients only run Zone.Tick + TickPickups — they learn about
             // crates from the AirdropSpawned/landed events.)
-            if (Mode != MatchMode.Tdm && MatchTime >= _nextAirdropAt)
+            if (Mode == MatchMode.Royale && MatchTime >= _nextAirdropAt)
             {
                 _nextAirdropAt = MatchTime + Rules.AirdropInterval;
                 SpawnAirdrop();
             }
 
-            // Zone — battle royale only. TDM keeps the circle static and
-            // harmless so the arena is the whole play space.
+            // Zone — battle royale only. The respawn modes keep the circle
+            // static and harmless so the arena is the whole play space.
             bool zoneDamageTick = false;
-            if (Mode != MatchMode.Tdm)
+            if (Mode == MatchMode.Royale)
             {
                 Zone.Tick(dt);
                 _zoneTickAcc += dt;
@@ -799,6 +902,7 @@ namespace LastRing.Core
 
             TickGrenades(dt);
             TickVehicles(dt);
+            if (Mode == MatchMode.Domination) TickDomination(dt);
 
             // Win checks
             int alphaAlive = AliveTeam(Team.Alpha);
@@ -817,6 +921,29 @@ namespace LastRing.Core
                         EndMatch(Team.Bravo, EndReason.ScoreLimit);
                     else if (MatchTime >= Rules.TdmTimeLimit)
                     {
+                        if (sa == sb) EndDraw();
+                        else EndMatch(sa > sb ? Team.Alpha : Team.Bravo,
+                            EndReason.TimeLimit);
+                    }
+                }
+                else if (Mode == MatchMode.Domination)
+                {
+                    if (DomScoreA >= Rules.DomScoreLimit && DomScoreA > DomScoreB)
+                        EndMatch(Team.Alpha, EndReason.ScoreLimit);
+                    else if (DomScoreB >= Rules.DomScoreLimit && DomScoreB > DomScoreA)
+                        EndMatch(Team.Bravo, EndReason.ScoreLimit);
+                    else if (MatchTime >= Rules.DomTimeLimit)
+                    {
+                        if (DomScoreA == DomScoreB) EndDraw();
+                        else EndMatch(DomScoreA > DomScoreB ? Team.Alpha : Team.Bravo,
+                            EndReason.TimeLimit);
+                    }
+                }
+                else if (Mode == MatchMode.GunGame)
+                {
+                    if (MatchTime >= Rules.GunGameTimeLimit)
+                    {
+                        int sa = Score(Team.Alpha), sb = Score(Team.Bravo);
                         if (sa == sb) EndDraw();
                         else EndMatch(sa > sb ? Team.Alpha : Team.Bravo,
                             EndReason.TimeLimit);
@@ -956,8 +1083,8 @@ namespace LastRing.Core
 
             if (victim.Hp <= 0f)
             {
-                if (Mode == MatchMode.Tdm)
-                    Kill(victim, attacker);          // no DBNO in deathmatch
+                if (Rules.IsRespawnMode(Mode))
+                    Kill(victim, attacker);          // no DBNO in respawn modes
                 else if (victim.Downed)
                     Kill(victim, attacker);          // any damage while downed = out
                 else if (attacker != null)
@@ -990,8 +1117,10 @@ namespace LastRing.Core
             victim.Hp = 0f;
             victim.Alive = false;
             victim.Deaths++;
-            victim.RespawnTimer = Mode == MatchMode.Tdm
-                ? Rules.TdmRespawnSec : 3f;
+            victim.RespawnTimer = Mode == MatchMode.Tdm ? Rules.TdmRespawnSec
+                : Mode == MatchMode.GunGame ? Rules.GunGameRespawnSec
+                : Mode == MatchMode.Domination ? Rules.DomRespawnSec
+                : 3f;
             victim.ReloadTimer = 0f;
             victim.MedkitTimer = 0f;
             victim.ClearDowned();
@@ -999,11 +1128,25 @@ namespace LastRing.Core
             {
                 killer.Kills++;
                 killer.Credits += Rules.KillCredit; // kill → credit → shop
-                if (Mode == MatchMode.Tdm)
+                if (Mode == MatchMode.GunGame)
+                {
+                    // Ladder promotion: a pistol kill at the top ends it.
+                    if (killer.GunTier >= Rules.GunGameSteps - 1)
+                        EndMatch(killer.Team, EndReason.ScoreLimit);
+                    else
+                    {
+                        killer.GunTier++;
+                        killer.Gun1 = WeaponInstance.Create(
+                            Rules.GunGameWeapon(killer.GunTier));
+                        killer.Gun2 = WeaponInstance.Empty();
+                        killer.ActiveSlot = 0;
+                    }
+                }
+                else if (Rules.IsRespawnMode(Mode))
                 {
                     // CODM-style resupply: a kill tops the mag and floors the
                     // reserve, so a surviving streak never ends holding an
-                    // empty rifle (TDM has no ground loot to refresh from).
+                    // empty rifle (these modes have no ground loot to refresh from).
                     var g = killer.CurGun;
                     if (g != null && g.Base != WeaponId.None)
                     {
@@ -1018,10 +1161,14 @@ namespace LastRing.Core
         private void Respawn(PlayerState p)
         {
             var rng = new Prng((uint)(Seed ^ (uint)(p.Id * 7919 + PhaseSeed())));
-            if (Mode == MatchMode.Tdm)
+            bool respawnMode = Rules.IsRespawnMode(Mode);
+            if (respawnMode)
             {
                 PlaceTdmSpawn(p, rng);
-                p.Gun1 = WeaponInstance.CreateStarting();
+                p.Gun1 = WeaponInstance.Create(
+                    Mode == MatchMode.GunGame
+                        ? Rules.GunGameWeapon(p.GunTier)
+                        : WeaponId.Rifle);
                 p.Gun2 = WeaponInstance.Empty();
                 p.ActiveSlot = 0;
                 p.ArmorLevel = 1;
@@ -1034,8 +1181,8 @@ namespace LastRing.Core
             else PlaceSpawn(p, rng);
             p.Hp = Rules.PlayerMaxHp;
             p.Alive = true;
-            p.SpawnProtect = Mode == MatchMode.Tdm
-                ? Rules.TdmSpawnProtectSec : Rules.RespawnProtectSec;
+            p.SpawnProtect = respawnMode
+                ? Rules.DomSpawnProtectSec : Rules.RespawnProtectSec;
             // Inventory survives a practice respawn — you keep what you looted.
             p.ReloadTimer = 0f;
             p.MedkitTimer = 0f;

@@ -39,6 +39,16 @@ namespace LastRing.Unity
         public MatchMode ModeSel = MatchMode.Royale;
         public MapId MapSel = MapId.Crossroads;
 
+        /// <summary>Live Domination state mirrored for the HUD. The host
+        /// refreshes these from the sim; clients from each snapshot.</summary>
+        public readonly byte[] DomOwner = { 255, 255, 255 };
+        public readonly byte[] DomProgress = new byte[3];
+        public readonly byte[] DomCapturing = { 255, 255, 255 };
+        public int DomScoreA, DomScoreB;
+
+        /// <summary>The local player's Gun Game ladder step (0-based).</summary>
+        public int GunTier;
+
         [Header("Players")]
         public LocalPlayer Local;
         public readonly Dictionary<int, PlayerVisual> Remotes = new Dictionary<int, PlayerVisual>();
@@ -216,7 +226,7 @@ namespace LastRing.Unity
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
             InputManager.TouchMode = Application.isMobilePlatform;
             Fpp = PlayerPrefs.GetInt("fpp", 0) == 1;
-            ModeSel = (MatchMode)Mathf.Clamp(PlayerPrefs.GetInt("lobby.mode", 0), 0, 1);
+            ModeSel = (MatchMode)Mathf.Clamp(PlayerPrefs.GetInt("lobby.mode", 0), 0, 3);
             MapSel = (MapId)Mathf.Clamp(PlayerPrefs.GetInt("lobby.map", 0), 0,
                 WorldBuilder.MapCount - 1);
             PlayerName = "Player" + UnityEngine.Random.Range(100, 999);
@@ -529,7 +539,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r7"; // v1.12: attitude gyro + movement polish
+        private const string DiagRev = "r8"; // v1.13: domination + gun game + interpolation
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -692,6 +702,7 @@ namespace LastRing.Unity
                     $"pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)} " +
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
                     $"map={(int)WorldBuilder.Current} " +
+                    $"dm={DomScoreA}-{DomScoreB} gt={GunTier} " +
                     TapDiag() +
                     $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
@@ -781,8 +792,17 @@ namespace LastRing.Unity
                 UpdateFpView();
             }
 
-            // Remote interpolation (client only — the host applies exactly).
-            if (Mode == AppMode.Client)
+            // Remote interpolation: the host replays the poses queued on the
+            // sim clock, clients replay snapshots on the wall clock. Both
+            // render a fraction of a tick behind the simulation, which is
+            // what removes the 50 Hz stepping on a 120 Hz screen.
+            if (Mode == AppMode.Host)
+            {
+                float rt = _simClock - SimStep;
+                foreach (var v in Remotes.Values)
+                    if (v.Alive) v.RenderInterpolated(rt);
+            }
+            else if (Mode == AppMode.Client)
             {
                 float rt = Time.time - Rules.InterpDelay;
                 foreach (var v in Remotes.Values)
@@ -815,6 +835,8 @@ namespace LastRing.Unity
             Sim.Solo = solo;
             Sim.Mode = ModeSel;
             Sim.MapId = (byte)MapSel;
+            _simClock = 0f;
+            _simAcc = 0f;
             Solo = solo;
             Server = new HostServer(Sim);
             Server.Start();
@@ -927,6 +949,11 @@ namespace LastRing.Unity
             MyId = -1;
             State = GameState.Lobby;
             MatchTime = 0f;
+            _simClock = 0f;
+            _simAcc = 0f;
+            DomScoreA = DomScoreB = 0;
+            for (int i = 0; i < 3; i++) { DomOwner[i] = 255; DomProgress[i] = 0; DomCapturing[i] = 255; }
+            GunTier = 0;
             CountdownSec = -1;
             KillFeed.Clear();
             BannerText = "";
@@ -979,6 +1006,7 @@ namespace LastRing.Unity
 
         private const float SimStep = 1f / 50f;
         private float _simAcc;
+        private float _simClock;   // monotonic simulation time for interpolation
 
         private void TickHost(float dt)
         {
@@ -993,6 +1021,8 @@ namespace LastRing.Unity
             while (_simAcc >= SimStep && steps < 5)
             {
                 Sim.Tick(SimStep);
+                _simClock += SimStep;
+                QueueRemoteSnaps();
                 _simAcc -= SimStep;
                 steps++;
             }
@@ -1001,6 +1031,9 @@ namespace LastRing.Unity
             Server.Tick(dt);
             MatchTime = Sim.MatchTime;
             StateTimer = Sim.StateTimer;
+            SyncDomFromSim();
+            if (Server.Local != null) GunTier = Server.Local.GunTier;
+            NoticeGunTier();
 
             DetectStateChanges();
 
@@ -1046,6 +1079,15 @@ namespace LastRing.Unity
                 // DBNO pose for the host's own body (the host never gets a
                 // snapshot of itself — the sim state is the truth).
                 if (Local.Visual != null) Local.Visual.Downed = ps.Downed;
+                if (Local.Visual != null)
+                {
+                    // Keep the third-person body's gun in step with the
+                    // authoritative loadout (matters most in Gun Game, where
+                    // the weapon changes mid-life).
+                    Local.Visual.Weapon = ps.Weapon;
+                    Local.Visual.WeaponRarity = (byte)ps.CurGun.Rarity;
+                    Local.Visual.Ammo = ps.Ammo;
+                }
                 // Weapon/inventory state flows the other way: State is
                 // authoritative on the host and feeds the Display* reads.
             }
@@ -1057,7 +1099,6 @@ namespace LastRing.Unity
                 if (!Remotes.TryGetValue(p.Id, out var v)) continue;
                 ApplyRemoteExact(v, p);
             }
-
             // Pickups + hulls
             Sim.TickPickups(dt);
             SyncPickupVisuals();
@@ -1069,8 +1110,7 @@ namespace LastRing.Unity
         }
 
         private void ApplyRemoteExact(PlayerVisual v, PlayerState p)
-        {
-            SetRiderVisible(v, p.VehicleId < 0);
+        {            SetRiderVisible(v, p.VehicleId < 0);
             v.Hp = p.Hp;
             v.Weapon = p.Weapon;
             v.WeaponRarity = (byte)p.CurGun.Rarity;
@@ -1095,6 +1135,56 @@ namespace LastRing.Unity
             {
                 v.Alive = false;
             }
+        }
+
+        /// <summary>Sample every remote's authoritative pose on the fixed
+        /// simulation clock. Rendering replays these a step behind, so a
+        /// 120 Hz panel draws 120 distinct poses instead of repeating 50.</summary>
+        private void QueueRemoteSnaps()
+        {
+            if (Sim == null) return;
+            foreach (var p in Sim.Players)
+            {
+                if (p.Id == MyId || !p.Alive) continue;
+                if (!Remotes.TryGetValue(p.Id, out var v)) continue;
+                v.QueueSnapshot(_simClock, p.X, p.Y, p.Z, p.Yaw, p.Pitch);
+            }
+        }
+
+        /// <summary>Copy the host's flag ownership into the HUD mirror.</summary>
+        private void SyncDomFromSim()
+        {
+            if (Sim == null || Sim.Mode != MatchMode.Domination) return;
+            int n = Mathf.Min(3, Sim.Points.Length);
+            for (int i = 0; i < n; i++)
+            {
+                DomOwner[i] = Sim.Points[i].Owner;
+                DomProgress[i] = (byte)Mathf.Clamp(
+                    Mathf.RoundToInt(Sim.Points[i].Progress * 100f), 0, 100);
+                DomCapturing[i] = Sim.Points[i].Capturing;
+            }
+            DomScoreA = Sim.DomScoreA;
+            DomScoreB = Sim.DomScoreB;
+        }
+
+        /// <summary>Gun Game promotion toast: a new weapon appears in the
+        /// hands mid-life, and silence there reads as a bug. Fires only on an
+        /// upward step; -1 seed means the opening rifle never announces.</summary>
+        private int _seenGunTier = -1;
+
+        private void NoticeGunTier()
+        {
+            if (_seenGunTier == GunTier) return;
+            bool promote = GunTier > _seenGunTier && _seenGunTier >= 0;
+            _seenGunTier = GunTier;
+            if (!promote || Sim == null || Sim.Mode != MatchMode.GunGame) return;
+
+            string name = Rules.GunGameWeapon(GunTier).ToString().ToUpperInvariant();
+            Banner(GunTier >= Rules.GunGameSteps - 1
+                ? "FINAL WEAPON · " + name + " · ONE KILL TO WIN"
+                : "UPGRADE · " + name + $" · STEP {GunTier + 1}/{Rules.GunGameSteps}",
+                2.2f);
+            Sfx.Play("pickup", 0.8f);
         }
 
         /* ================================================================
@@ -1153,7 +1243,7 @@ namespace LastRing.Unity
 
             // Zone runs locally (deterministic copy of the host's) — BR only.
             if (State == GameState.Playing && Sim != null && Sim.Zone != null
-                && Sim.Mode != MatchMode.Tdm)
+                && Sim.Mode == MatchMode.Royale)
                 Sim.Zone.Tick(dt);
 
             // Pickups
@@ -1259,8 +1349,17 @@ namespace LastRing.Unity
         private void HandleSnapshot(byte[] p)
         {
             Proto.ReadSnapshot(p, out float matchTime, out GameState st,
-                out var players, out var grenades, out var vehicles);
+                out var players, out var grenades, out var vehicles,
+                out var dom, out int domA, out int domB);
             MatchTime = matchTime;
+            DomScoreA = domA;
+            DomScoreB = domB;
+            for (int i = 0; i < 3; i++)
+            {
+                DomOwner[i] = i < dom.Count ? dom[i].Owner : (byte)255;
+                DomProgress[i] = i < dom.Count ? dom[i].Progress : (byte)0;
+                DomCapturing[i] = i < dom.Count ? dom[i].Capturing : (byte)255;
+            }
             if (st != State) SetClientState(st, StateTimer);
 
             foreach (var sp in players)
@@ -1272,6 +1371,8 @@ namespace LastRing.Unity
                     if (Local == null) continue;
                     _localSnapPos = new Vector3(sp.X, sp.Y, sp.Z);
                     _localVehicleId = sp.VehicleId;
+                    GunTier = sp.GunTier;
+                    NoticeGunTier();
                     bool wasAlive = Local.Alive;
                     Local.ApplySnapshotState(sp);
                     if (alive && !wasAlive)
@@ -1383,7 +1484,7 @@ namespace LastRing.Unity
                     if (Sim == null) Sim = NewSim(seed);
                     Sim.Seed = seed;
                     Sim.Zone = new ZoneSim(seed ^ MatchSim.ZoneSeedSalt);
-                    if (Sim.Mode != MatchMode.Tdm)
+                    if (Sim.Mode == MatchMode.Royale)
                     {
                         Sim.GeneratePickups();
                         RebuildPickupVisuals();
@@ -1805,7 +1906,7 @@ namespace LastRing.Unity
                 if (State == GameState.Playing)
                 {
                     Stats.Clear();
-                    if (Sim.Mode != MatchMode.Tdm)
+                    if (Sim.Mode == MatchMode.Royale)
                     {
                         Sim.GeneratePickups();
                         RebuildPickupVisuals();
@@ -2812,7 +2913,7 @@ namespace LastRing.Unity
             BuyStationHint = -1;
             InputManager.BuyMenuOpen = false;
             if (Sim == null || State != GameState.Playing || Local == null) return;
-            if (Sim.Mode == MatchMode.Tdm) return; // no economy in deathmatch
+            if (Rules.IsRespawnMode(Sim.Mode)) return; // no economy in respawn modes
             if (!Local.Alive || Local.DisplayDowned) return;
             if (DrivingVehicle >= 0) return; // sealed inside a hull
 

@@ -609,10 +609,16 @@ namespace LastRing.Unity
         /* ---------------- remote interpolation ---------------- */
 
         public void QueueSnapshot(float x, float y, float z, float yaw, float pitch)
+            => QueueSnapshot(Time.time, x, y, z, yaw, pitch);
+
+        /// <summary>Queue a pose stamped with an explicit clock — the host
+        /// feeds simulation time so interpolation does not depend on the
+        /// render rate.</summary>
+        public void QueueSnapshot(float time, float x, float y, float z, float yaw, float pitch)
         {
             _snaps.Add(new Snap
             {
-                Time = Time.time,
+                Time = time,
                 X = x, Y = y, Z = z,
                 Yaw = yaw, Pitch = pitch,
             });

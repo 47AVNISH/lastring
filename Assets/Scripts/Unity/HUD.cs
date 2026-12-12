@@ -157,7 +157,7 @@ namespace LastRing.Unity
             float formTop = h * 0.30f;
             float yName = formTop;
             float yMode = yName + 60f;
-            float yMap = yMode + 54f;
+            float yMap = yMode + 92f;
             float yGo = yMap + 46f;
             float yKit = yGo + 62f;
             float yRooms = yKit + 56f;
@@ -175,16 +175,19 @@ namespace LastRing.Unity
             _gm.PlayerName = GUI.TextField(new Rect(cx - bw * 0.5f + 78, yName + 6,
                 bw - 78f, 42), _gm.PlayerName ?? "", 16);
 
-            // Mode select (ruleset). Highlighted with an amber underline.
+            // Mode select: four rulesets in a 2x2 grid, amber underline on
+            // the active one (CODM-style mode tiles).
             float mw = (bw - 8f) * 0.5f;
-            var brRect = new Rect(cx - bw * 0.5f, yMode, mw, 46f);
-            var tdmRect = new Rect(cx + 4f, yMode, mw, 46f);
-            if (Button(brRect, "BATTLE ROYALE", _btnMode)) _gm.ModeSel = MatchMode.Royale;
-            if (Button(tdmRect, "TEAM DEATHMATCH", _btnMode)) _gm.ModeSel = MatchMode.Tdm;
-            if (_gm.ModeSel == MatchMode.Royale)
-                DrawRect(new Rect(brRect.x + 4, brRect.yMax - 3, brRect.width - 8, 3), Accent);
-            else
-                DrawRect(new Rect(tdmRect.x + 4, tdmRect.yMax - 3, tdmRect.width - 8, 3), Accent);
+            var modeNames = new[] { "BATTLE ROYALE", "DEATHMATCH", "DOMINATION", "GUN GAME" };
+            for (int i = 0; i < 4; i++)
+            {
+                float mx = cx - bw * 0.5f + (i % 2 == 0 ? 0f : mw + 8f);
+                float my = yMode + (i < 2 ? 0f : 46f);
+                var r = new Rect(mx, my, mw, 42f);
+                if (Button(r, modeNames[i], _btnMode)) _gm.ModeSel = (MatchMode)i;
+                if ((int)_gm.ModeSel == i)
+                    DrawRect(new Rect(r.x + 4, r.yMax - 3, r.width - 8, 3), Accent);
+            }
 
             // Map selector.
             float arrowW = 52f;
@@ -251,9 +254,7 @@ namespace LastRing.Unity
 
             GUI.enabled = true;
 
-            string rules = _gm.ModeSel == MatchMode.Tdm
-                ? "TEAM DEATHMATCH · FIRST TO 40 · NO ZONE"
-                : "BATTLE ROYALE · SHRINKING ZONE · LAST TEAM STANDING";
+            string rules = Rules.ModeBlurb(_gm.ModeSel);
             GUI.Label(new Rect(0, h - 60f, w, 24), rules, _center);
             GUI.Label(new Rect(0, h - 34f, w, 24),
                 "Same WiFi only · WASD + mouse or touch · V: first person", _small);
@@ -465,10 +466,7 @@ namespace LastRing.Unity
 
         /// <summary>Ruleset line shown in both lobbies: what the host picked.</summary>
         private string ModeLine() =>
-            (_gm.ModeSel == MatchMode.Tdm
-                ? "TEAM DEATHMATCH · FIRST TO " + Rules.TdmKillsToWin
-                : "BATTLE ROYALE · SHRINKING ZONE")
-            + "  ·  " + WorldBuilder.Name(_gm.MapSel);
+            Rules.ModeName(_gm.ModeSel) + "  ·  " + WorldBuilder.Name(_gm.MapSel);
 
         private void DrawRoster(float x, float y, float width)
         {
@@ -1025,7 +1023,8 @@ namespace LastRing.Unity
             // Armor (vest durability) above the weapon slots. TDM has a fixed
             // starter vest, so the bar would never move — skip it there.
             int armorLvl = local.DisplayArmorLevel;
-            if (armorLvl > 0 && (_gm.Sim == null || _gm.Sim.Mode != MatchMode.Tdm))
+            if (armorLvl > 0 && (_gm.Sim == null
+                || !Rules.IsRespawnMode(_gm.Sim.Mode)))
             {
                 float maxA = Rules.ArmorMaxHp[armorLvl];
                 float aFrac = maxA > 0f ? Mathf.Clamp01(local.DisplayArmorHp / maxA) : 0f;
@@ -1081,8 +1080,8 @@ namespace LastRing.Unity
                 // utility cells instead of showing a dead "$0" chip.
                 var ur = new Rect(w - 250, h - 146, 226, 28);
                 DrawPanel(ur, 0.5f);
-                bool tdmHud = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
-                float cellW = tdmHud ? 105f : 70f;
+                bool respawnHud = _gm.Sim != null && Rules.IsRespawnMode(_gm.Sim.Mode);
+                float cellW = respawnHud ? 105f : 70f;
                 DrawUtilityCell(ur.x + 4, ur.y + 4, cellW, 20,
                     "G " + local.DisplayGrenades,
                     local.DisplayGrenades > 0 ? new Color(0.5f, 0.95f, 0.45f)
@@ -1091,7 +1090,7 @@ namespace LastRing.Unity
                     "M " + local.DisplayMedkits,
                     local.DisplayMedkits > 0 ? new Color(1f, 0.5f, 0.55f)
                                              : new Color(1f, 1f, 1f, 0.35f));
-                if (!tdmHud)
+                if (!respawnHud)
                     DrawUtilityCell(ur.x + 152, ur.y + 4, 70, 20,
                         "$" + local.DisplayCredits, new Color(1f, 0.85f, 0.3f));
 
@@ -1138,7 +1137,36 @@ namespace LastRing.Unity
             al.normal.textColor = new Color(0.45f, 0.7f, 1f);
             var bl = new GUIStyle(al); bl.alignment = TextAnchor.MiddleRight;
             bl.normal.textColor = new Color(1f, 0.55f, 0.5f);
-            if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm)
+            if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Domination)
+            {
+                GUI.Label(new Rect(topRect.x + 12, topRect.y, 150, 44),
+                    $"ALPHA  {_gm.DomScoreA}", al);
+                GUI.Label(new Rect(topRect.x + topRect.width - 162, topRect.y, 150, 44),
+                    $"{_gm.DomScoreB}  BRAVO", bl);
+                var mr = new GUIStyle(al);
+                mr.alignment = TextAnchor.MiddleCenter;
+                mr.normal.textColor = Color.white;
+                int tsd = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
+                GUI.Label(new Rect(topRect.x + 150, topRect.y, 80, 44),
+                    $"{tsd / 60}:{tsd % 60:00}", mr);
+                DrawDomFlags(new Rect(topRect.x - 104, topRect.y, 96, 44));
+            }
+            else if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.GunGame)
+            {
+                int sa = _gm.Sim.Score(Team.Alpha), sb = _gm.Sim.Score(Team.Bravo);
+                GUI.Label(new Rect(topRect.x + 12, topRect.y, 150, 44),
+                    $"ALPHA  {sa}", al);
+                GUI.Label(new Rect(topRect.x + topRect.width - 162, topRect.y, 150, 44),
+                    $"{sb}  BRAVO", bl);
+                var ggT = new GUIStyle(al);
+                ggT.alignment = TextAnchor.MiddleCenter;
+                ggT.normal.textColor = Color.white;
+                int ggs = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
+                GUI.Label(new Rect(topRect.x + 150, topRect.y, 80, 44),
+                    $"{ggs / 60}:{ggs % 60:00}", ggT);
+                DrawGunLadder(new Rect(w * 0.5f - 190, 108, 380, 34));
+            }
+            else if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm)
             {
                 int sa = _gm.Sim.Score(Team.Alpha), sb = _gm.Sim.Score(Team.Bravo);
                 GUI.Label(new Rect(topRect.x + 12, topRect.y, 150, 44),
@@ -1168,9 +1196,11 @@ namespace LastRing.Unity
             ml.normal.textColor = Color.white;
             int secs = Mathf.Max(0, Mathf.FloorToInt(_gm.MatchTime));
             // Solo: the mode label owns the left two-thirds — park the timer
-            // at the right end so they don't collide. Team deathmatch already
-            // drew its own timer between the two scores.
-            bool tdm = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
+            // at the right end so they don't collide. The score modes already
+            // drew their own timer between the two scores.
+            bool tdm = _gm.Sim != null && (_gm.Sim.Mode == MatchMode.Tdm
+                || _gm.Sim.Mode == MatchMode.Domination
+                || _gm.Sim.Mode == MatchMode.GunGame);
             float timerX = tdm ? topRect.x + 150
                 : _gm.Sim != null && _gm.Sim.Solo
                 ? topRect.x + topRect.width - 92
@@ -1379,10 +1409,10 @@ namespace LastRing.Unity
 
         private void DrawWeaponSlots(Rect area, LocalPlayer local)
         {
-            // TDM hands every player one loadout rifle — a second "EMPTY"
-            // slot would read as a bug, so show a single wide slot instead.
-            bool tdm = _gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm;
-            if (tdm)
+            // Respawn modes hand every player one loadout weapon — a second
+            // "EMPTY" slot would read as a bug, so show a single wide slot.
+            bool single = _gm.Sim != null && Rules.IsRespawnMode(_gm.Sim.Mode);
+            if (single)
             {
                 var gun = local.DisplayGun;
                 var r = new Rect(area.x, area.y, area.width, area.height);
@@ -1494,6 +1524,62 @@ namespace LastRing.Unity
             }
         }
 
+        /// <summary>Three flag chips beside the Domination score bar: fill =
+        /// owner, thin bar along the bottom = live capture progress.</summary>
+        private void DrawDomFlags(Rect r)
+        {
+            float gw = (r.width - 8f) / 3f;
+            var letter = new GUIStyle(_small);
+            letter.fontSize = 18;
+            letter.alignment = TextAnchor.MiddleCenter;
+            letter.normal.textColor = Color.white;
+            for (int i = 0; i < 3; i++)
+            {
+                var cell = new Rect(r.x + i * (gw + 4f), r.y + 2f, gw, r.height - 4f);
+                byte owner = _gm.DomOwner[i];
+                Color c = owner == 0 ? new Color(0.38f, 0.64f, 1f)
+                         : owner == 1 ? new Color(1f, 0.46f, 0.42f)
+                         : new Color(0.5f, 0.52f, 0.58f);
+                DrawPanel(cell, 0.72f);
+                DrawRect(new Rect(cell.x, cell.y, cell.width, 4f), c);
+                GUI.Label(cell, ((char)('A' + i)).ToString(), letter);
+                int prog = _gm.DomProgress[i];
+                if (prog > 0)
+                {
+                    byte lead = _gm.DomCapturing[i];
+                    Color pc = lead == 0 ? new Color(0.38f, 0.64f, 1f)
+                             : lead == 1 ? new Color(1f, 0.46f, 0.42f)
+                             : new Color(0.75f, 0.77f, 0.8f);
+                    DrawRect(new Rect(cell.x + 2f, cell.yMax - 5f,
+                        (cell.width - 4f) * prog / 100f, 3f), pc);
+                }
+            }
+        }
+
+        /// <summary>Gun Game ladder: six pips, cleared ones green, the one in
+        /// hand amber. Names are short enough for a phone at 720p.</summary>
+        private void DrawGunLadder(Rect r)
+        {
+            DrawPanel(r, 0.5f);
+            var names = new[] { "RIFLE", "SMG", "SHOT", "DMR", "SNIPE", "PISTOL" };
+            float cw = (r.width - 12f) / 6f;
+            var st = new GUIStyle(_small);
+            st.fontSize = 12;
+            st.alignment = TextAnchor.MiddleCenter;
+            for (int i = 0; i < 6; i++)
+            {
+                var cell = new Rect(r.x + 6f + i * cw, r.y + 4f, cw - 2f, r.height - 8f);
+                bool done = i < _gm.GunTier;
+                bool cur = i == _gm.GunTier;
+                DrawRect(cell, cur ? new Color(1f, 0.85f, 0.32f, 0.22f)
+                                   : new Color(1f, 1f, 1f, 0.06f));
+                st.normal.textColor = cur ? new Color(1f, 0.86f, 0.36f)
+                                    : done ? new Color(0.45f, 0.95f, 0.5f)
+                                    : new Color(1f, 1f, 1f, 0.38f);
+                GUI.Label(cell, names[i], st);
+            }
+        }
+
         /* ================= optic overlays ================= */
 
         /// <summary>Red-dot sight: glowing centre dot inside a thin ring with
@@ -1588,14 +1674,18 @@ namespace LastRing.Unity
         private void DrawZoneStatus(float w)
         {
             var z = _gm.Sim?.Zone;
-            if (_gm.Sim != null && _gm.Sim.Mode == MatchMode.Tdm)
+            if (_gm.Sim != null && Rules.IsRespawnMode(_gm.Sim.Mode))
             {
                 var ts = new GUIStyle(_label);
                 ts.fontSize = 22;
                 ts.alignment = TextAnchor.MiddleRight;
                 ts.normal.textColor = new Color(1f, 0.85f, 0.45f, 0.9f);
-                GUI.Label(new Rect(w - 420, 64, 400, 30),
-                    $"TEAM DEATHMATCH · FIRST TO {Rules.TdmKillsToWin}", ts);
+                string line = _gm.Sim.Mode == MatchMode.Domination
+                    ? $"HOLD FLAGS · FIRST TO {Rules.DomScoreLimit}"
+                    : _gm.Sim.Mode == MatchMode.GunGame
+                    ? "GUN GAME · PISTOL KILL WINS"
+                    : $"TEAM DEATHMATCH · FIRST TO {Rules.TdmKillsToWin}";
+                GUI.Label(new Rect(w - 460, 96, 440, 30), line, ts);
                 return;
             }
             if (z == null || _gm.State != GameState.Playing) return;
@@ -1902,9 +1992,9 @@ namespace LastRing.Unity
             var z = _gm.Sim?.Zone;
             float half = Rules.MapHalfSize + 4f;
 
-            // Zone: fill outside with translucent red, ring in white. TDM has
-            // no zone, so the minimap stays clean.
-            bool showZone = _gm.Sim == null || _gm.Sim.Mode != MatchMode.Tdm;
+            // Zone: fill outside with translucent red, ring in white. Only the
+            // battle royale has a zone; the score modes stay clean.
+            bool showZone = _gm.Sim == null || _gm.Sim.Mode == MatchMode.Royale;
             if (z != null && showZone && _gm.State != GameState.Playing)
             { /* lobby: no zone */ }
             if (z != null && showZone && (_gm.State == GameState.Playing || _gm.State == GameState.Countdown))
@@ -1946,6 +2036,25 @@ namespace LastRing.Unity
                 // Buy stations — fixed shops (cyan).
                 foreach (var st in _gm.Sim.Stations)
                     DrawDot(px, st.X, st.Z, half, new Color32(60, 240, 220, 255), 3);
+
+                // Domination flags — A/B/C painted in the owner's colour.
+                if (_gm.Sim.Mode == MatchMode.Domination)
+                {
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float fx = i == 0 ? Rules.DomPointAX
+                                 : i == 1 ? Rules.DomPointBX : Rules.DomPointCX;
+                        float fz = i == 0 ? Rules.DomPointAZ
+                                 : i == 1 ? Rules.DomPointBZ : Rules.DomPointCZ;
+                        byte owner = _gm.DomOwner[i];
+                        Color32 c = owner == 0 ? new Color32(70, 140, 255, 255)
+                                  : owner == 1 ? new Color32(255, 80, 70, 255)
+                                  : new Color32(210, 212, 220, 255);
+                        DrawDot(px, fx, fz, half, new Color32(20, 22, 26, 255), 7);
+                        DrawDot(px, fx, fz, half, c, 5);
+                        DrawDot(px, fx, fz, half, new Color32(255, 255, 255, 255), 1);
+                    }
+                }
 
                 // Scout REVEAL: while a friendly scout's ability is active,
                 // enemies within range of that scout ping on my minimap.

@@ -50,6 +50,8 @@ namespace LastRing.Tests
             Run("MatchSim solo practice never auto-ends", TestSoloPractice);
             Run("TDM: kills score, respawn, score limit wins", TestTdmScoreRespawn);
             Run("TDM: static zone, no vehicles, side spawns", TestTdmArena);
+            Run("Domination: capture flips, held flags pay score", TestDomination);
+            Run("Gun Game: kill ladder + pistol finish", TestGunGame);
 
             Run("Loot rarity + attachments", TestLootRarityAttachments);
             Run("Armor absorbs, helmet blunts headshots", TestArmorHelmetDamage);
@@ -274,7 +276,8 @@ namespace LastRing.Tests
                     Hp = 87.5f, Flags = 0b00001111, Weapon = WeaponId.Rifle, Ammo = 25,
                     FireCooldown = 0.05f, RespawnInt = -1,
                     ActiveSlot = 0, Gun1Base = WeaponId.Rifle, Gun1Mag = 25, Gun1Res = 65,
-                    Class = (byte)PlayerClass.Scout, AbilityCd = 12.5f, AbilityT = 3.25f },
+                    Class = (byte)PlayerClass.Scout, AbilityCd = 12.5f, AbilityT = 3.25f,
+                    GunTier = 4 },
                 new Proto.SnapPlayer { Id = 2, X = -3f, Y = 1f, Z = 4f, Yaw = -90f, Pitch = 0f,
                     Hp = 0f, Flags = 0, Weapon = WeaponId.Pistol, Ammo = 0,
                     FireCooldown = 0f, RespawnInt = 3,
@@ -331,6 +334,26 @@ namespace LastRing.Tests
             AssertNear(3.25f, back[0].AbilityT, 1e-6f, "ability active");
             AssertEq((byte)PlayerClass.Sprinter, back[1].Class, "class 2");
             AssertNear(0f, back[1].AbilityCd, 1e-6f, "cd default");
+
+            // v9 block: gun tier + flag owners/progress + domination scores.
+            AssertEq((byte)4, back[0].GunTier, "gun game tier");
+            var dom = new List<Proto.SnapDomPoint>
+            {
+                new Proto.SnapDomPoint { Owner = 0, Progress = 0, Capturing = 255 },
+                new Proto.SnapDomPoint { Owner = 255, Progress = 42, Capturing = 1 },
+                new Proto.SnapDomPoint { Owner = 1, Progress = 0, Capturing = 255 },
+            };
+            var domBytes = Proto.Snapshot(2f, GameState.Playing, players,
+                null, null, dom, 17, 9);
+            var (_, domPayload) = OneMessage(domBytes);
+            Proto.ReadSnapshot(domPayload, out _, out _, out _,
+                out _, out _, out var domPts, out int dsA, out int dsB);
+            AssertEq(3, domPts.Count, "flag count");
+            AssertEq((byte)0, domPts[0].Owner, "flag A owner");
+            AssertEq((byte)42, domPts[1].Progress, "flag B progress");
+            AssertEq((byte)1, domPts[1].Capturing, "flag B capping team");
+            AssertEq(17, dsA, "dom score A");
+            AssertEq(9, dsB, "dom score B");
 
             // DBNO block: flags bit 16 + bleed/revive percentages.
             var downed = new List<Proto.SnapPlayer>
@@ -1044,6 +1067,79 @@ namespace LastRing.Tests
             AssertNear(Rules.PlayerMaxHp, victim.Hp, 0.01f, "full hp");
             AssertEq(1, victim.ArmorLevel, "respawn armor");
             Assert(victim.SpawnProtect > 0f, "spawn protection");
+        }
+
+        private static void TestDomination()
+        {
+            var m = NewMatch(1, 1, seed: 909);
+            m.Mode = MatchMode.Domination;
+            StartPlaying(m);
+            var a = m.Players[0];
+            var b = m.Players[1];
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+
+            AssertEq(3, m.Points.Length, "three flags");
+            AssertEq(255, m.Points[0].Owner, "A starts neutral");
+            AssertEq(0, m.DomScoreA, "no score yet");
+
+            // Bravo parked far away; Alpha holds A long enough to flip it.
+            b.X = 52f; b.Z = 52f;
+            int guard = 0;
+            while (m.Points[0].Owner != 0 && guard++ < 2000)
+            {
+                a.X = Rules.DomPointAX; a.Z = Rules.DomPointAZ;
+                b.X = 52f; b.Z = 52f;
+                m.Tick(0.05f);
+            }
+            Assert(guard < 2000, "flag A flipped to Alpha");
+            for (int i = 0; i < 60; i++)   // hold the flag for ~3 s
+            {
+                a.X = Rules.DomPointAX; a.Z = Rules.DomPointAZ;
+                b.X = 52f; b.Z = 52f;
+                m.Tick(0.05f);
+            }
+            Assert(m.DomScoreA > 0, "held flag pays score");
+            AssertEq(0, m.Points[0].Owner, "A owner is Alpha");
+            AssertEq(255, m.Points[1].Owner, "B still neutral");
+
+            // Standing outside the radius must not recapture a neutral flag.
+            a.X = Rules.DomPointBX + Rules.DomCaptureRadius + 3f;
+            a.Z = Rules.DomPointBZ;
+            for (int i = 0; i < 200; i++) { m.Tick(0.05f); a.X = Rules.DomPointBX + 12f; }
+            AssertEq(255, m.Points[1].Owner, "outside the ring captures nothing");
+        }
+
+        private static void TestGunGame()
+        {
+            var m = NewMatch(1, 1, seed: 515);
+            m.Mode = MatchMode.GunGame;
+            StartPlaying(m);
+            var a = m.Players[0];
+            var b = m.Players[1];
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+
+            AssertEq(WeaponId.Rifle, a.Weapon, "starts on the rifle");
+            AssertEq(0, (int)a.GunTier, "tier 0");
+
+            // Five kills climb rifle → smg → shotgun → dmr → sniper → pistol.
+            for (int k = 0; k < 5; k++)
+            {
+                b.Alive = true; b.Hp = Rules.PlayerMaxHp; b.Downed = false;
+                b.SpawnProtect = 0f; a.SpawnProtect = 0f;
+                Assert(m.ApplyDamage(b, a, 10000f), "lethal shot " + k);
+                AssertEq(Rules.GunGameWeapon(k + 1), a.Weapon, "ladder step " + (k + 1));
+            }
+            AssertEq(5, (int)a.GunTier, "reached the pistol");
+            AssertEq(WeaponId.Pistol, a.Weapon, "pistol is in hand");
+            AssertEq(GameState.Playing, m.State, "pistol kill still needed");
+
+            // The pistol elimination finishes the match.
+            b.Alive = true; b.Hp = Rules.PlayerMaxHp; b.Downed = false;
+            b.SpawnProtect = 0f; a.SpawnProtect = 0f;
+            Assert(m.ApplyDamage(b, a, 10000f), "pistol kill");
+            AssertEq(GameState.Finished, m.State, "pistol kill ends the match");
+            AssertEq(EndReason.ScoreLimit, m.Reason, "score limit reason");
+            AssertEq(Team.Alpha, m.Winner, "killer's team wins");
         }
 
         /* ---------------- Phase A: CODM-style loot ---------------- */

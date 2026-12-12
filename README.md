@@ -1,8 +1,9 @@
 # LastRing
 
-A **4v4 battle royale for phones and PCs over local WiFi** — no internet, no
+A **4v4 battle royale and respawn shooter for phones and PCs over local WiFi** - no internet, no
 servers, no accounts. One player hosts, everyone on the same network joins,
-two teams of four fight across a shrinking-zone arena.
+two teams of four fight across a shrinking-zone arena, or pick **Team
+Deathmatch**, **Domination** or **Gun Game** for a short respawn match.
 
 Built with **Unity 6** + a pure-C# game core that runs headless (the whole
 match simulation is unit-tested with `dotnet`).
@@ -70,9 +71,30 @@ Landscape orientation is preconfigured. Everything (arena, soldiers, weapons,
 sounds, UI) is generated at runtime — the build has no asset bundles to ship.
 The art is fully procedural: primitive-built soldiers with a walk cycle and
 hit flashes, per-weapon gun models with rarity accents and muzzle flashes,
-palette-varied buildings with windows/doors, a seeded mottled ground texture,
-shaped loot pickups that spin/bob over the ground, and boxy palette-varied
-cars whose bodies lean into turns and darken as their hull takes damage.
+three building typologies (glass offices, ribbed warehouses, gabled villas)
+with window frames, awnings, balconies, parapets and roof machinery, layered
+broadleaf/pine/palm trees, street furniture (dumpsters, barriers, planters),
+a seeded mottled ground texture, shaped loot pickups that spin/bob over the
+ground, and boxy palette-varied cars whose bodies lean into turns and darken
+as their hull takes damage.
+
+## Game modes
+
+* **Battle Royale** - the full loop: loot, buy stations, vehicles, airdrops,
+  DBNO revives and a shrinking zone; last team standing wins.
+* **Team Deathmatch** - fixed loadout, 2.5 s respawns, first team to 40
+  eliminations; no zone and no ground loot.
+* **Domination** - three flags (A/B/C) with clear rings on every map. Stand
+  in a ring to capture (7 s solo, faster with more bodies); every flag held
+  pays one point per second, first team to 200 wins (8 min cap).
+* **Gun Game** - every elimination promotes you one step: rifle, SMG,
+  shotgun, DMR, sniper, pistol. A pistol kill finishes the match for your
+  team; dying respawns you with your current ladder weapon.
+
+Respawn modes share the same no-loot, no-zone loop and hand every player a
+full-magazine loadout. The simulation still runs at a fixed 50 Hz; remote
+players are rendered on an interpolated clock (120 Hz browsers included), so
+a 50 Hz host looks smooth on a 120 Hz phone without raising network cost.
 
 ## Game rules
 
@@ -130,6 +152,12 @@ cars whose bodies lean into turns and darken as their hull takes damage.
   or the camera up means *up* — the axes share one screen→GUI conversion).
   On desktop, **F1** previews the full touch HUD with clickable buttons, so
   the mobile layout can be tested without a phone.
+* **Motion aim (gyro)**: an optional absolute-attitude gyro adds fine aim on
+  top of touch drag (sensitivity + invert in Settings). It reads deltas in the
+  Earth-fixed frame, so screen orientation and walking do not drift the view.
+* **120 Hz-ready rendering**: the host still simulates and networks at 50/20 Hz,
+  but remote bodies replay stamped poses on a render clock, so a 120 Hz phone
+  draws smooth motion instead of 20 Hz stepping — no extra bandwidth.
 
 ## Architecture
 

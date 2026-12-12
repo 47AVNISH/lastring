@@ -24,8 +24,9 @@ namespace LastRing.Core
     }
 
     /// <summary>Match ruleset. Royale is the shrinking-zone battle royale;
-    /// Tdm is a fixed-team deathmatch with instant respawns and no zone.</summary>
-    public enum MatchMode : byte { Royale = 0, Tdm = 1 }
+    /// Tdm is a fixed-team deathmatch with instant respawns and no zone;
+    /// Domination is three-flag control; GunGame climbs a weapon ladder.</summary>
+    public enum MatchMode : byte { Royale = 0, Tdm = 1, Domination = 2, GunGame = 3 }
 
     public enum EndReason : byte
     {
@@ -196,6 +197,16 @@ namespace LastRing.Core
             Reserve = 90,
         };
 
+        /// <summary>A clean common-tier gun with a full magazine, used by the
+        /// respawn modes (TDM / Domination / Gun Game).</summary>
+        public static WeaponInstance Create(WeaponId id)
+        {
+            var w = new WeaponInstance { Base = id, Rarity = Rarity.Common };
+            w.Mag = w.MagSize;
+            w.Reserve = w.Def.MagSize * 3;
+            return w;
+        }
+
         public bool Has(Attachment a) => (Attachments & (byte)a) != 0;
 
         // Rarity multipliers indexed by (int)Rarity.
@@ -329,6 +340,81 @@ namespace LastRing.Core
         public const float TdmTimeLimit = 420f;        // 7 min hard cap
         public const float TdmRespawnSec = 2.5f;
         public const float TdmSpawnProtectSec = 1.5f;
+
+        // Domination: three capture points, score ticks for every flag held.
+        // Positions are map-independent and every map reserves a clear ring
+        // around them, so the flags are always fightable.
+        public const float DomPointAX = -32f;
+        public const float DomPointAZ = 4f;
+        public const float DomPointBX = 32f;
+        public const float DomPointBZ = 4f;
+        public const float DomPointCX = 0f;
+        public const float DomPointCZ = -34f;
+        public const float DomCaptureRadius = 6.5f;
+        public const float DomCaptureRadiusSq = DomCaptureRadius * DomCaptureRadius;
+        public const float DomCaptureSec = 7f;         // solo hold time to flip
+        public const float DomScorePerPoint = 1f;      // points per owned flag/sec
+        public const int DomScoreLimit = 200;
+        public const float DomTimeLimit = 480f;        // 8 min hard cap
+        public const float DomRespawnSec = 3f;
+        public const float DomSpawnProtectSec = 1.5f;
+
+        // Gun Game: every elimination promotes you one weapon up the ladder.
+        // A kill with the last weapon finishes the match for your team.
+        public static readonly WeaponId[] GunGameLadder =
+        {
+            WeaponId.Rifle, WeaponId.Smg, WeaponId.Shotgun,
+            WeaponId.Dmr, WeaponId.Sniper, WeaponId.Pistol,
+        };
+        public const int GunGameSteps = 6;
+        public const float GunGameTimeLimit = 480f;
+        public const float GunGameRespawnSec = 3f;
+
+        public static string ModeName(MatchMode m)
+        {
+            switch (m)
+            {
+                case MatchMode.Tdm: return "TEAM DEATHMATCH";
+                case MatchMode.Domination: return "DOMINATION";
+                case MatchMode.GunGame: return "GUN GAME";
+                default: return "BATTLE ROYALE";
+            }
+        }
+
+        public static string ModeBlurb(MatchMode m)
+        {
+            switch (m)
+            {
+                case MatchMode.Tdm:
+                    return "TEAM DEATHMATCH \u00B7 FIRST TO " + TdmKillsToWin +
+                        " \u00B7 NO ZONE";
+                case MatchMode.Domination:
+                    return "DOMINATION \u00B7 HOLD FLAGS \u00B7 FIRST TO " + DomScoreLimit;
+                case MatchMode.GunGame:
+                    return "GUN GAME \u00B7 EVERY KILL UPGRADES \u00B7 FINISH WITH THE PISTOL";
+                default:
+                    return "BATTLE ROYALE \u00B7 SHRINKING ZONE \u00B7 LAST TEAM STANDING";
+            }
+        }
+
+        /// <summary>Respawn modes share the no-zone, no-loot loop (TDM,
+        /// Domination, Gun Game); Royale is the only one-life mode.</summary>
+        public static bool IsRespawnMode(MatchMode m) => m != MatchMode.Royale;
+
+        /// <summary>Weapon granted for a Gun Game tier (clamped).</summary>
+        public static WeaponId GunGameWeapon(int tier) =>
+            GunGameLadder[Math.Clamp(tier, 0, GunGameLadder.Length - 1)];
+
+        public static bool NearDomPoint(float x, float z, float margin)
+        {
+            float ax = x - DomPointAX, az = z - DomPointAZ;
+            float bx = x - DomPointBX, bz = z - DomPointBZ;
+            float cx = x - DomPointCX, cz = z - DomPointCZ;
+            float m = DomCaptureRadius + margin;
+            return ax * ax + az * az < m * m
+                || bx * bx + bz * bz < m * m
+                || cx * cx + cz * cz < m * m;
+        }
 
         // Pickup spawn cadence: total pickups on map at start.
         public const int HealthPackCount = 10;
@@ -477,7 +563,7 @@ namespace LastRing.Core
         public const float ClientSendHz = 20f;
         public const float InterpDelay = 0.12f;        // remote-player buffer
         public const float ClientTimeout = 6f;
-        public const int ProtocolVersion = 8;         // v8: mode + map in Welcome
+        public const int ProtocolVersion = 9;         // v9: domination flags + gun-game tier
         public const string GameName = "LastRing";
     }
 

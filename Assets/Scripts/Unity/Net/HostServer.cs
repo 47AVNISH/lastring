@@ -570,6 +570,7 @@ namespace LastRing.Unity.Net
                         MedkitActive = p.MedkitTimer > 0f,
                         VehicleId = p.VehicleId,
                         VehicleSeat = p.VehicleSeat,
+                        GunTier = p.GunTier,
                     });
                 }
 
@@ -583,7 +584,22 @@ namespace LastRing.Unity.Net
                         Active = v.Active,
                     });
 
-                Broadcast(Proto.Snapshot(Sim.MatchTime, Sim.State, list, null, vehs));
+                List<Proto.SnapDomPoint> dom = null;
+                if (Sim.Mode == MatchMode.Domination)
+                {
+                    dom = new List<Proto.SnapDomPoint>(Sim.Points.Length);
+                    foreach (var pt in Sim.Points)
+                        dom.Add(new Proto.SnapDomPoint
+                        {
+                            Owner = pt.Owner,
+                            Progress = (byte)Math.Max(0, Math.Min(100,
+                                (int)(pt.Progress * 100f))),
+                            Capturing = pt.Capturing,
+                        });
+                }
+
+                Broadcast(Proto.Snapshot(Sim.MatchTime, Sim.State, list, null, vehs,
+                    dom, Sim.DomScoreA, Sim.DomScoreB));
             }
 
             _zoneAcc += dt;
