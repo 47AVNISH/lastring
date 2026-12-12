@@ -8,6 +8,9 @@ Deathmatch**, **Domination** or **Gun Game** for a short respawn match.
 Built with **Unity 6** + a pure-C# game core that runs headless (the whole
 match simulation is unit-tested with `dotnet`).
 
+📘 **[Technical Design Document](Docs/TechnicalDesign.md)** — architecture, every system,
+tuning knobs, the free-asset pipeline, and the roadmap.
+
 ```
 royale/
 ├── Assets/
@@ -179,7 +182,7 @@ cd tests
 dotnet run
 ```
 
-45 tests cover the RNG, the wire protocol (including stream reassembly),
+51 tests cover the RNG, the wire protocol (including stream reassembly),
 the shrinking zone, damage/respawn/pickup rules, the loot system (rarity,
 attachments, armor/helmet damage rules, grenades, medkit channels, weapon
 slots), DBNO knockdowns/revives (bleed-out credit, channel cancels, downed
@@ -192,7 +195,9 @@ payload, no respawn, event round-trips), buy stations (deterministic
 placement, reach/state/credit/cap gates, all five offers, kill-credit
 funding, message/event round-trips), classes (lobby pick gating, ability
 cooldown/effect rules — healing, reveal, overcharge, slipstream — plus snapshot
-and event round-trips) and a full simulated 4v4 match to completion.
+and event round-trips), Domination (capture progress, contest stalls, flag
+scoring, protocol v9 flag round-trips), Gun Game (kill promotion, tier kept on
+respawn, pistol finish) and a full simulated 4v4 match to completion.
 
 ### Compile check (no Unity license needed)
 
