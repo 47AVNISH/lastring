@@ -304,10 +304,11 @@ namespace LastRing.Unity
                 if (Mathf.Abs(x) < 12f && Mathf.Abs(z) < 12f) continue;
                 float s = rng.Range(1.3f, 2.8f);
                 var rockCol = ColorFrom(0x6E6A63 + rng.Range(0, 3) * 0x080808);
-                Make(PrimitiveType.Sphere, "rock_" + i, new Vector3(x, s * 0.32f, z),
+                var rock = Make(PrimitiveType.Sphere, "rock_" + i, new Vector3(x, s * 0.32f, z),
                     new Vector3(s, s * 0.7f, s * rng.Range(0.8f, 1.2f)), rockCol,
                     Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.12f);
                 AddObstacle(x, z, s + 0.4f, s + 0.4f, s * 0.67f);
+                SwapRockVisual(rock, i, x, z, s, rockCol);
             }
 
             /* ============ world polish ============
@@ -704,6 +705,7 @@ namespace LastRing.Unity
             var b = new Vector3(x, 0f, z);
             var bark = ColorFrom(0x6B4F2E);
             var leaf = ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]);
+            int first = _root.childCount;
 
             if (species == 2) // palm
             {
@@ -733,6 +735,7 @@ namespace LastRing.Unity
                 MakeDecal(PrimitiveType.Sphere, "palm_nut",
                     new Vector3(topX + 0.35f, 5.75f, topZ), Vector3.one * 0.5f,
                     ColorFrom(0x6B5A2A), Quaternion.identity, 0.4f);
+                SwapTreeVisual(first, species, x, z, bark, leaf);
                 return;
             }
 
@@ -756,6 +759,7 @@ namespace LastRing.Unity
                 MakeDecal(PrimitiveType.Sphere, "pine_tip",
                     new Vector3(x, th * 0.75f + layers * 1.05f + 0.35f, z),
                     new Vector3(1.0f, 1.2f, 1.0f), leaf, Quaternion.identity, 0.3f);
+                SwapTreeVisual(first, species, x, z, bark, leaf);
                 return;
             }
 
@@ -789,6 +793,49 @@ namespace LastRing.Unity
                 MakeDecal(PrimitiveType.Sphere, "bush",
                     new Vector3(x + rng.Range(-1.8f, 1.8f), 0.45f, z + rng.Range(-1.8f, 1.8f)),
                     new Vector3(1.8f, 1.1f, 1.8f), Mul(leaf, 0.78f), Quaternion.identity, 0.3f);
+            SwapTreeVisual(first, species, x, z, bark, leaf);
+        }
+
+        /// <summary>Replace the just-built primitive tree with an imported
+        /// CC0 model, when one is present. The procedural mesh is disabled,
+        /// not deleted: its trunk collider and the sim's trunk footprint stay
+        /// exactly where they were, so gameplay and the seeded layout are
+        /// untouched and a missing pack simply leaves the old tree visible.</summary>
+        private static void SwapTreeVisual(int first, int species, float x, float z,
+            Color bark, Color leaf)
+        {
+            string key = species == 2 ? "tree_palmTall"
+                       : species == 1 ? "tree_pineTallA"
+                       : (Mathf.Abs(x) + Mathf.Abs(z)) % 2f < 1f ? "tree_oak" : "tree_default";
+            if (!ModelLibrary.Has(key)) return;
+
+            for (int i = first; i < _root.childCount; i++)
+                foreach (var r in _root.GetChild(i).GetComponentsInChildren<Renderer>())
+                    r.enabled = false;
+
+            float yaw = Mathf.Repeat(x * 37f + z * 91f, 360f);
+            float h = species == 2 ? 7.4f : species == 1 ? 8.2f : 6.6f;
+            var model = ModelLibrary.Spawn(key, _root, new Vector3(x, 0f, z), yaw, h);
+            if (model != null) ModelLibrary.TintTree(model, bark, leaf);
+        }
+
+        /// <summary>Same swap for the rock line: hide the squashed-sphere
+        /// stand-in, keep its collider and footprint, and drop in a CC0 rock
+        /// scaled to the same width. The rock is re-coloured to the palette
+        /// colour the procedural version drew, so the two never disagree.</summary>
+        private static void SwapRockVisual(GameObject procedural, int i, float x, float z,
+            float s, Color stone)
+        {
+            string key = i % 3 == 0 ? "rock_largeA" : i % 3 == 1 ? "rock_largeB" : "rock_smallA";
+            if (!ModelLibrary.Has(key)) return;
+
+            var r = procedural.GetComponent<Renderer>();
+            if (r != null) r.enabled = false;
+
+            float yaw = Mathf.Repeat(x * 53f + z * 17f, 360f);
+            var model = ModelLibrary.Spawn(key, _root, new Vector3(x, 0f, z), yaw, s,
+                ModelLibrary.Fit.Width);
+            if (model != null) ModelLibrary.TintRock(model, stone);
         }
 
         /// <summary>The map's signature centrepiece. All four are readable from

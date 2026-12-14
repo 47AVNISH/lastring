@@ -25,6 +25,7 @@ namespace LastRing.Unity
         };
 
         private int _paint = -1;
+        private bool _imported;       // true when the hull is an imported model
 
         /// <summary>Recolour the body panels with the player's locker paint.
         /// Applied to the local driver's car; the rest keep their per-id
@@ -32,6 +33,7 @@ namespace LastRing.Unity
         public void SetPaint(int paint)
         {
             if (paint == _paint || _allBase == null) return;
+            if (_imported) { _paint = paint; return; } // CC0 hulls keep their paint
             _paint = paint;
             Skins.Vehicle(paint, out Color body, out _);
             if (_allBase.Length > 0) _allBase[0] = body;          // hull
@@ -65,6 +67,18 @@ namespace LastRing.Unity
             Color baseCol = IdToColor(id);
             _tilt = new GameObject("tilt").transform;
             _tilt.SetParent(transform, false);
+
+            // Optional imported hull (CC0 Kenney car kit). The simulation
+            // treats every vehicle as the same radius, so swapping the mesh is
+            // purely cosmetic; a missing model falls back to the box car.
+            string key = id % 3 == 0 ? "car_suv" : id % 3 == 1 ? "car_sedan" : "car_van";
+            var model = ModelLibrary.Spawn(key, _tilt, Vector3.zero, 0f, 4.3f,
+                ModelLibrary.Fit.Length);
+            if (model != null)
+            {
+                BuildImported(model);
+                return;
+            }
 
             // Body panels.
             Box(_tilt, "hull", new Vector3(0f, 0.72f, 0f),
@@ -125,6 +139,27 @@ namespace LastRing.Unity
                 _allBase[i] = _all[i].sharedMaterial.color;
         }
 
+        /// <summary>An imported hull keeps its own multi-material paint; we
+        /// only add the raycast hitbox the snapshot-driven damage code needs.</summary>
+        private void BuildImported(GameObject model)
+        {
+            _imported = true;
+            ModelLibrary.SetLayer(model, 8);
+
+            var hit = new GameObject("hitbox");
+            hit.transform.SetParent(_tilt, false);
+            hit.layer = 8;
+            var bc = hit.AddComponent<BoxCollider>();
+            bc.center = new Vector3(0f, 0.8f, 0f);
+            bc.size = new Vector3(2.15f, 1.6f, 4.4f);
+
+            _all = GetComponentsInChildren<Renderer>();
+            _allBase = new Color[_all.Length];
+            for (int i = 0; i < _all.Length; i++)
+                if (_all[i].sharedMaterial != null)
+                    _allBase[i] = _all[i].sharedMaterial.color;
+        }
+
         private static Color IdToColor(int id)
         {
             int rgb = Palette[Mathf.Abs(id) % Palette.Length];
@@ -166,6 +201,20 @@ namespace LastRing.Unity
 
             if (_all == null) return;
             bool wrecked = !active;
+            if (_imported)
+            {
+                if (!wrecked) return; // CC0 paint is left alone until it burns
+                var charred = new Color(0.10f, 0.10f, 0.11f);
+                foreach (var r in _all)
+                {
+                    if (r == null) continue;
+                    var mpb = new MaterialPropertyBlock();
+                    r.GetPropertyBlock(mpb);
+                    mpb.SetColor("_Color", charred);
+                    r.SetPropertyBlock(mpb);
+                }
+                return;
+            }
             // While merely damaged the panels darken toward soot; everything
             // else keeps its hue. A wreck goes uniformly charred.
             float panelTint = Mathf.Lerp(0.22f, 1f, Mathf.Clamp01(hp / Rules.VehicleHp));

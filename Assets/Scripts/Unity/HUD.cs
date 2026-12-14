@@ -910,15 +910,20 @@ namespace LastRing.Unity
 
             // Damage flash + hitmarker (full screen)
             if (_gm.DamageFlash > 0f)
-                DrawRect(new Rect(0, 0, w, h), new Color(0.85f, 0.1f, 0.1f,
+                DrawOverlay(new Color(0.85f, 0.1f, 0.1f,
                     Mathf.Clamp01(_gm.DamageFlash) * 0.32f));
 
             // Vignette under every HUD element — dark corners, clear centre.
+            // Stretched over physical pixels so it frames the whole display,
+            // not just the safe canvas.
             if (_vig != null)
             {
                 var oldC = GUI.color;
+                var prev = GUI.matrix;
                 GUI.color = Color.white;
-                GUI.DrawTexture(new Rect(0, 0, w, h), _vig);
+                GUI.matrix = Matrix4x4.identity;
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _vig);
+                GUI.matrix = prev;
                 GUI.color = oldC;
             }
 
@@ -1625,13 +1630,10 @@ namespace LastRing.Unity
         {
             if (_scope == null) return;
             float s = Mathf.Min(w, h) * 0.92f;
-            var black = new Color(0f, 0f, 0f, 0.99f);
-            // Fill everything outside the lens square, then let the scope
-            // texture's own surround round it off.
-            DrawRect(new Rect(0, 0, w, cy - s * 0.5f), black);
-            DrawRect(new Rect(0, cy + s * 0.5f, w, h - (cy + s * 0.5f)), black);
-            DrawRect(new Rect(0, cy - s * 0.5f, cx - s * 0.5f, s), black);
-            DrawRect(new Rect(cx + s * 0.5f, cy - s * 0.5f, w - (cx + s * 0.5f), s), black);
+            // Black out the entire display first (physical pixels), then draw
+            // the lens on the safe canvas. Filling only the safe canvas would
+            // leave a bright sliver along a phone's cutout edge.
+            DrawOverlay(new Color(0f, 0f, 0f, 0.99f));
 
             var old = GUI.color;
             GUI.color = Color.white;
@@ -2184,6 +2186,8 @@ namespace LastRing.Unity
             {
                 // Radial vignette: transparent centre, dark corners — a cheap
                 // "lens" that ties the frame together like a console shooter.
+                // Kept gentle: on a wide phone a strong rectangle of darkness
+                // reads as a black border rather than a lens.
                 const int vs = 128;
                 _vig = new Texture2D(vs, vs, TextureFormat.RGBA32, false);
                 for (int y = 0; y < vs; y++)
@@ -2192,8 +2196,8 @@ namespace LastRing.Unity
                         float dx = (x - (vs - 1) * 0.5f) / (vs * 0.5f);
                         float dy = (y - (vs - 1) * 0.5f) / (vs * 0.5f);
                         float d = Mathf.Sqrt(dx * dx + dy * dy);
-                        float a = Mathf.Clamp01((d - 0.55f) / 0.45f);
-                        a = a * a * 0.55f;
+                        float a = Mathf.Clamp01((d - 0.70f) / 0.30f);
+                        a = a * a * 0.30f;
                         _vig.SetPixel(x, y, new Color(0.02f, 0.02f, 0.04f, a));
                     }
                 _vig.Apply();
@@ -2321,7 +2325,24 @@ namespace LastRing.Unity
 
         private void Dim(float alpha)
         {
-            DrawRect(new Rect(0, 0, HudLayout.W, HudLayout.H), new Color(0f, 0f, 0.04f, alpha));
+            // A dim is a full-screen effect: draw it in physical pixels so a
+            // phone's safe-area inset (notch, cutout, rounded corner) can never
+            // leave an undimmed strip along an edge.
+            var prev = GUI.matrix;
+            GUI.matrix = Matrix4x4.identity;
+            DrawRect(new Rect(0f, 0f, Screen.width, Screen.height),
+                new Color(0f, 0f, 0.04f, alpha));
+            GUI.matrix = prev;
+        }
+
+        /// <summary>Full-screen tint/overlay in physical pixels, so it covers
+        /// the whole display rather than only the safe canvas.</summary>
+        private void DrawOverlay(Color c)
+        {
+            var prev = GUI.matrix;
+            GUI.matrix = Matrix4x4.identity;
+            DrawRect(new Rect(0f, 0f, Screen.width, Screen.height), c);
+            GUI.matrix = prev;
         }
     }
 }

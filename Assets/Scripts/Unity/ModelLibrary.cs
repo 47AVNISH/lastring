@@ -1,0 +1,174 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace LastRing.Unity
+{
+    /// <summary>Optional imported-model layer (CC0 Kenney packs). Every lookup
+    /// is allowed to fail: callers keep their procedural fallback, so a
+    /// missing or half-imported pack can never break a match. Models are
+    /// normalised on spawn (scale to a target height/length, feet on y=0) so
+    /// the source pack's units do not matter.</summary>
+    public static class ModelLibrary
+    {
+        private const string Root = "Models/Kenney/";
+
+        private static readonly Dictionary<string, GameObject> Cache =
+            new Dictionary<string, GameObject>();
+        private static readonly HashSet<string> Missing = new HashSet<string>();
+
+        /// <summary>Load (and cache) a model prefab. Returns null when the
+        /// asset is absent; the negative result is cached too, so a missing
+        /// key costs one lookup for the whole session.</summary>
+        public static GameObject Get(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return null;
+            if (Cache.TryGetValue(key, out var cached)) return cached;
+            if (Missing.Contains(key)) return null;
+
+            var go = Resources.Load<GameObject>(Root + key);
+            if (go == null)
+            {
+                Missing.Add(key);
+                return null;
+            }
+            Cache[key] = go;
+            return go;
+        }
+
+        public static bool Has(string key) => Get(key) != null;
+
+        /// <summary>Recolour an imported tree so its canopy and bark match the
+        /// active map's procedural palette. Kenney nature materials are
+        /// untextured flat colours, so <c>_Color</c> is the albedo and this is
+        /// a true re-colour rather than a tint.</summary>
+        public static void TintTree(GameObject go, Color bark, Color leaf)
+        {
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                var mats = r.sharedMaterials;
+                Material[] swap = null;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null) continue;
+                    string n = m.name.ToLowerInvariant();
+                    Color? c = null;
+                    if (n.Contains("leaf")) c = leaf;
+                    else if (n.Contains("wood") || n.Contains("bark")) c = bark;
+                    if (c == null) continue;
+                    if (swap == null) swap = (Material[])mats.Clone();
+                    swap[i] = Tinted(m, c.Value);
+                }
+                if (swap != null) r.sharedMaterials = swap;
+            }
+        }
+
+        /// <summary>Recolour a rock: stone/soil to the procedural rock colour,
+        /// moss to a muted olive so it does not glow against the terrain.</summary>
+        public static void TintRock(GameObject go, Color stone)
+        {
+            var moss = new Color(0.24f, 0.29f, 0.16f);
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                var mats = r.sharedMaterials;
+                Material[] swap = null;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    var m = mats[i];
+                    if (m == null) continue;
+                    string n = m.name.ToLowerInvariant();
+                    Color c = n.Contains("grass") || n.Contains("leaf") ? moss : stone;
+                    if (swap == null) swap = (Material[])mats.Clone();
+                    swap[i] = Tinted(m, c);
+                }
+                if (swap != null) r.sharedMaterials = swap;
+            }
+        }
+
+        /// <summary>A renderer can carry several materials in one mesh (Kenney
+        /// trees mix a bark and a leaf submesh in one renderer). A property
+        /// block overrides the whole renderer, not one slot, so a flat model is
+        /// recoloured by swapping in cached tinted clones instead. The cache is
+        /// keyed by source material + colour, so every tree on a map still
+        /// shares a handful of materials and batches as before.</summary>
+        private static Material Tinted(Material src, Color c)
+        {
+            var key = (src.GetInstanceID(), c);
+            if (TintCache.TryGetValue(key, out var cached)) return cached;
+
+            var inst = new Material(src) { name = src.name + "_tint" };
+            inst.color = c;
+            TintCache[key] = inst;
+            return inst;
+        }
+
+        private static readonly Dictionary<(int, Color), Material> TintCache =
+            new Dictionary<(int, Color), Material>();
+
+        /// <summary>Which bounding-box axis the target size applies to.</summary>
+        public enum Fit { Height, Length, Width }
+
+        /// <summary>Instantiate a model under <paramref name="parent"/> at a
+        /// world position/yaw, strip its physics (the simulation owns
+        /// collision), scale it uniformly so the chosen axis equals
+        /// <paramref name="target"/>, and sit its lowest vertex on
+        /// <paramref name="groundY"/>. Null when the asset is missing.</summary>
+        public static GameObject Spawn(string key, Transform parent, Vector3 pos,
+            float yaw, float target, Fit fit = Fit.Height, float groundY = 0f)
+        {
+            var src = Get(key);
+            if (src == null) return null;
+
+            var go = Object.Instantiate(src, parent);
+            go.name = "model_" + key;
+            go.transform.position = pos;
+            go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+            StripPhysics(go);
+            Normalise(go, target, fit, groundY);
+            return go;
+        }
+
+        /// <summary>Apply the raycast layer to a model and all its children
+        /// (imported hierarchies default to layer 0).</summary>
+        public static void SetLayer(GameObject go, int layer)
+        {
+            go.layer = layer;
+            foreach (Transform c in go.transform) SetLayer(c.gameObject, layer);
+        }
+
+        private static void StripPhysics(GameObject go)
+        {
+            foreach (var c in go.GetComponentsInChildren<Collider>(true))
+            {
+                c.enabled = false;          // leave the physics world immediately
+                Object.Destroy(c);
+            }
+            foreach (var rb in go.GetComponentsInChildren<Rigidbody>(true))
+                Object.Destroy(rb);
+        }
+
+        private static void Normalise(GameObject go, float target, Fit fit, float groundY)
+        {
+            var rs = go.GetComponentsInChildren<Renderer>();
+            if (rs.Length == 0) return;
+
+            var b = BoundsOf(rs);
+            float axis = fit == Fit.Length ? b.size.z : fit == Fit.Width ? b.size.x : b.size.y;
+            if (axis <= 0.0001f) return;
+
+            go.transform.localScale *= target / axis;
+
+            // Re-measure after scaling, then drop the feet onto the ground.
+            b = BoundsOf(rs);
+            go.transform.position += Vector3.up * (groundY - b.min.y);
+        }
+
+        private static Bounds BoundsOf(Renderer[] rs)
+        {
+            var b = rs[0].bounds;
+            for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+            return b;
+        }
+    }
+}

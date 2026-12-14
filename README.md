@@ -72,14 +72,16 @@ arena and UI are all created from code.
 
 Landscape orientation is preconfigured. Everything (arena, soldiers, weapons,
 sounds, UI) is generated at runtime — the build has no asset bundles to ship.
-The art is fully procedural: primitive-built soldiers with a walk cycle and
-hit flashes, per-weapon gun models with rarity accents and muzzle flashes,
-three building typologies (glass offices, ribbed warehouses, gabled villas)
-with window frames, awnings, balconies, parapets and roof machinery, layered
-broadleaf/pine/palm trees, street furniture (dumpsters, barriers, planters),
-a seeded mottled ground texture, shaped loot pickups that spin/bob over the
-ground, and boxy palette-varied cars whose bodies lean into turns and darken
-as their hull takes damage.
+The art is a hybrid: procedural soldiers, weapons, buildings and street
+furniture, plus a small **CC0 Kenney** model set (broadleaf/pine/palm trees,
+rocks, sedan/SUV/van hulls) loaded by `ModelLibrary.cs` and normalised at
+runtime. Every imported model is cosmetic and falls back to its procedural
+stand-in if the file is missing, so collision and the seeded map stay
+identical. Soldiers keep their walk cycle and hit flashes, guns keep their
+rarity accents and muzzle flashes, and the buildings keep their window
+frames, awnings, balconies, parapets and roof machinery. Cars lean into turns
+and darken as their hull takes damage. See `Docs/CREDITS.md` for asset
+provenance.
 
 ## Game modes
 

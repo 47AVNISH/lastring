@@ -486,24 +486,47 @@ Combat HUD pieces: top bar (scores/timer/mode line), compass, Domination flag ch
 
 ## 7. Art pipeline
 
-### 7.1 Why procedural instead of imported packs
+### 7.1 Why a hybrid, and what size really costs
 
-- **Size:** the APK is ~16 MB. A single Synty character pack can exceed that.
-- **Determinism:** the arena is identical on every device with no asset bundle versioning.
-- **Originality:** nothing is ripped, so publishing is clean.
-- **Iteration speed:** change a constant, rebuild, see a new building.
+APK size is a weak argument on its own: this game is ~16 MB and a phone has
+gigabytes free. The real constraints are:
 
-The cost is visual fidelity. That is the trade you are making until the core loop is proven.
+- **Collision:** the sim owns collision (`MatchSim.Solid`). A mesh cannot
+  define gameplay space without desyncing the two peers.
+- **Consistency:** a photoreal pack next to primitive soldiers looks worse
+  than a coherent stylised set. Matching scale, palette and silhouette
+  matters more than triangle count.
+- **Draw calls / fill rate:** a 200k-tri car or 40 unique materials will
+  cost frame time on a mid-range phone long before it costs megabytes.
+- **Determinism and reuse:** the arena is a pure function of a seed. Imported
+  props must not reshuffle the seeded layout or change collision.
 
-### 7.2 What the procedural kit contains
+So the pipeline is **hybrid**: original procedural systems stay authoritative,
+and a small curated CC0 set upgrades the silhouettes. Every imported model is
+optional — `ModelLibrary` returns null and the procedural stand-in remains.
 
-- **Buildings:** three typologies — glass office (glazing, mullions, floor bands, awning, roof AC), ribbed warehouse (roller doors, skylights, canopy), gabled villa (framed windows, porch, balcony, pitched roof, parapet).
-- **Trees:** broadleaf (layered canopy), pine (stacked cones), palm (trunk + fronds), with per-species palettes.
-- **Props:** dumpsters, jersey barriers, planters, lamps, signs, crates, low walls, rocks.
-- **Vehicles:** boxy palette-varied cars with wheels, lean, and damage darkening.
-- **Soldiers:** primitive bodies with helmet/vest/gun, procedural walk cycle, hit flash.
-- **Guns:** per-weapon silhouettes with rarity accents and muzzle flash.
-- **Ground:** seeded mottled texture generated into a `Texture2D`.
+### 7.2 What ships today
+
+**Procedural (authoritative / fallback)**
+- Buildings: glass office (glazing, mullions, floor bands, awning, roof AC),
+  ribbed warehouse (roller doors, skylights, canopy), gabled villa (framed
+  windows, porch, balcony, pitched roof, parapet).
+- Soldiers: primitive bodies with helmet/vest/gun, procedural walk cycle, hit flash.
+- Guns: per-weapon silhouettes with rarity accents and muzzle flash.
+- Ground: seeded mottled texture generated into a `Texture2D`.
+- Props: dumpsters, jersey barriers, planters, lamps, signs, crates, low walls.
+- Vehicles: boxy fallback hulls with wheels, lean and damage darkening.
+
+**Imported CC0 (`Assets/Resources/Models/Kenney/`)**
+- Trees: `tree_oak`, `tree_default`, `tree_pineTallA`, `tree_palmTall`.
+- Rocks: `rock_largeA`, `rock_largeB`, `rock_smallA`, `rock_tallA`.
+- Cars: `car_sedan`, `car_suv`, `car_van`.
+
+Trees and rocks are swapped **after** the procedural version is built: the
+old renderer is disabled while its collider and `Solid` footprint stay put.
+That keeps the seed stream and the sim layout byte-identical. Cars replace the
+box hull inside `VehicleVisual`; the sim treats every vehicle as the same
+radius, so this is cosmetic too. Credits: `Docs/CREDITS.md`.
 
 ### 7.3 Mobile budgets (targets)
 
@@ -528,24 +551,52 @@ In `WorldBuilder.cs`:
 
 Rules: keep the solid slightly larger than the visual base, keep the roof under `top`, and never place a building within `Rules.NearDomPoint` or a spawn lane (`NearTeamBase`).
 
-### 7.5 How to integrate external models (when you're ready)
+### 7.5 How the imported-model pipeline works
 
-This is the pipeline I would build. It is **not wired yet** — today everything is primitives.
+`Assets/Scripts/Unity/ModelLibrary.cs` is the whole pipeline. It:
 
-1. **Put files under `Assets/Resources/Models/<PackName>/`** (FBX or glTF). `Resources.Load<GameObject>("Models/Pack/name")` works in builds without Addressables. Keep the folder small; everything in `Resources` ships.
-2. **Import settings:** correct scale (Unity = 1 unit/metre), `Read/Write` off, mesh compression medium, normals import, generate colliders **off** (gameplay collision stays in `Solid`), materials extract.
-3. **Create a `ModelLibrary.cs`** in `Unity/`:
-   ```csharp
-   public static GameObject Get(string key) =>
-       Resources.Load<GameObject>("Models/" + key);
-   ```
-   Cache results; never `Resources.Load` per frame.
-4. **Add a visual-only spawn path** in `WorldBuilder`: instead of `Make(PrimitiveType.Cube, …)`, instantiate the prefab at the same transform and *still* call `AddObstacle` with the same footprint.
-5. **Characters:** replace the primitive body in `PlayerVisual.BuildBody` with a `SkinnedMeshRenderer` prefab. Drive it with an `Animator` (locomotion blend tree + fire/reload/death triggers), or keep the procedural bob if the rig is not humanoid. The sim does not know or care.
-6. **Vehicles:** replace `VehicleVisual`'s boxes; keep wheel transforms named consistently (`WheelFL`, …) so the lean/steer code keeps working.
-7. **Validate:** compile check, tests, Windows build, F1 HUD preview, a 60-second soak on the target phone, and a draw-call check in the Profiler.
+- loads a prefab from `Resources/Models/Kenney/<key>` and caches it (missing
+  keys are cached too, so a pack-less build costs one lookup per key);
+- instantiates it under a parent at a world position/yaw;
+- strips colliders and rigidbodies (the sim owns collision);
+- scales it uniformly to a target **height**, **length** or **width**, then
+  drops its lowest vertex onto the ground — so the source pack's units never
+  matter;
+- recolours untextured nature parts through a `MaterialPropertyBlock`:
+  leaves take the map's canopy colour, bark takes the procedural brown, rocks
+  take the same stone colour the procedural rock would have drawn. The shared
+  imported material is never mutated, so each map keeps its palette;
+- optionally applies layer 8 so vehicle hitboxes are raycastable.
 
-**Performance guardrails:** combine static meshes per building cluster, share materials, enable GPU instancing for repeated props, and keep total textures under ~40 MB. If the APK grows past ~40 MB, move packs to Addressables or trim.
+Callsites use it defensively:
+
+```csharp
+var model = ModelLibrary.Spawn("tree_oak", _root, new Vector3(x, 0f, z),
+    yaw, 6.6f, ModelLibrary.Fit.Height);
+if (model == null) { /* procedural tree already built */ }
+```
+
+**Adding another model**
+1. Drop the `.fbx` in `Assets/Resources/Models/Kenney/`.
+2. Record the pack/license in `Docs/CREDITS.md`.
+3. Call `ModelLibrary.Spawn(...)` from the builder, keeping the existing
+   procedural object (disable its renderer) or its `Solid` footprint.
+4. Build. Unity imports the FBX on the next build; no prefab authoring needed.
+
+**Characters are the next step, not a drop-in.** A humanoid needs a rig, an
+`AnimatorController`, and locomotion/fire/reload/death clips. The plan is a
+`SkinnedMeshRenderer` prefab under `PlayerVisual`, driven by parameters the
+existing code already knows (`Moving`, speed, fire, reload, downed, dead).
+Keep the procedural body as the fallback. Budget ~8k tris, 30–40 bones, 2–3
+materials.
+
+**Buildings are last.** Kenney's city kits are modular walls/roofs/windows,
+not whole buildings; using them means writing a module assembler that emits
+the same footprint as `AddObstacle`. The current procedural typologies already
+do that, so the win is smaller than for characters or trees.
+
+**Validate:** compile check, tests, Windows build, spawn screenshot, then a
+60-second soak on the target phone and a draw-call check in the Profiler.
 
 ### 7.6 The collision contract (read before importing anything)
 

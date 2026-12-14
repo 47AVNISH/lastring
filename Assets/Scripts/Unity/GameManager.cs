@@ -461,6 +461,35 @@ namespace LastRing.Unity
             // log records whatever happens next — fall, rescue, or loop.
             if (Input.GetKeyDown(KeyCode.F4) && Local != null)
                 Local.Teleport(0f, 0f, 0f, Local.Yaw);
+
+            // F6 is the art-inspection key: park the local player 8 m from
+            // the nearest live hull, facing it. Imported models are only
+            // verifiable from a screenshot, and wandering the map to find a
+            // car is not a reliable test.
+            if (Input.GetKeyDown(KeyCode.F6) && Local != null && Sim != null)
+            {
+                var best = (MatchSim.VehicleEntity)null;
+                float bestD = float.MaxValue;
+                var lp = Local.transform.position;
+                foreach (var veh in Sim.Vehicles)
+                {
+                    float dx = veh.X - lp.x;
+                    float dz = veh.Z - lp.z;
+                    float d = dx * dx + dz * dz;
+                    if (d < bestD) { bestD = d; best = veh; }
+                }
+                if (best != null)
+                {
+                    float ox = lp.x - best.X;
+                    float oz = lp.z - best.Z;
+                    float len = Mathf.Sqrt(ox * ox + oz * oz);
+                    if (len < 0.01f) { ox = 0f; oz = -1f; len = 1f; }
+                    float px = best.X + ox / len * 8f;
+                    float pz = best.Z + oz / len * 8f;
+                    float yaw = Mathf.Atan2(best.X - px, best.Z - pz) * Mathf.Rad2Deg;
+                    Local.Teleport(px, 0f, pz, yaw);
+                }
+            }
             DiagTick(dt);
 
             // Lock only during live play: a locked cursor pins
