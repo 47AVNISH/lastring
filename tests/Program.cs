@@ -73,6 +73,11 @@ namespace LastRing.Tests
             Run("Bots: engage and damage the enemy", TestBotsEngage);
             Run("Bots: cannot shoot through a wall", TestBotsLos);
             Run("Bots: 4v4 skirmish produces kills", TestBotsSkirmish);
+            Run("Map layout: encode/decode roundtrip", TestMapLayoutRoundtrip);
+            Run("Map layout: place replaces, erase, clear", TestMapLayoutEditing);
+            Run("Map layout: bounds, type and rotation guard", TestMapLayoutGuards);
+            Run("Map layout: rotated extents", TestMapLayoutExtent);
+            Run("Map layout: tolerant decode", TestMapLayoutTolerance);
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0
@@ -196,18 +201,19 @@ namespace LastRing.Tests
                 (3, "Cy", Team.Alpha, false),
             };
             var bytes = Proto.Welcome(7, Team.Bravo, 99887766, GameState.Lobby,
-                MatchMode.Tdm, 2, players);
+                MatchMode.Tdm, 2, "v1;0,1,2,3;4,-5,6,1", players);
             var (type, payload) = OneMessage(bytes);
             AssertEq(Msg.Welcome, type, "type");
             Proto.ReadWelcome(payload, out int id, out Team team, out uint seed,
                 out GameState st, out MatchMode mode, out byte mapId,
-                out int ts, out var back);
+                out string layout, out int ts, out var back);
             AssertEq(7, id, "id");
             AssertEq(Team.Bravo, team, "team");
             AssertEq(99887766u, seed, "seed");
             AssertEq(GameState.Lobby, st, "state");
             AssertEq(MatchMode.Tdm, mode, "mode");
             AssertEq((byte)2, mapId, "map");
+            AssertEq("v1;0,1,2,3;4,-5,6,1", layout, "layout");
             AssertEq(Rules.TeamSize, ts, "team size");
             AssertEq(3, back.Count, "count");
             AssertEq("Cy", back[2].name, "name[2]");
@@ -530,7 +536,7 @@ namespace LastRing.Tests
         private static void TestReassemblerSplitHeader()
         {
             var m = Proto.Welcome(1, Team.Alpha, 5, GameState.Lobby,
-                MatchMode.Royale, 0,
+                MatchMode.Royale, 0, "",
                 new List<(int, string, Team, bool)> { (1, "x", Team.Alpha, false) });
             var re = new Proto.Reassembler();
             var got = new List<Msg>();
@@ -2368,6 +2374,107 @@ namespace LastRing.Tests
             }
 
             AssertEq(Rules.PlayerMaxHp, foe.Hp, "wall blocks every bot shot");
+        }
+
+        /* ---------------- map layout ---------------- */
+
+        private static void TestMapLayoutRoundtrip()
+        {
+            MapLayout.Enabled = true;
+            MapLayout.Clear();
+            MapLayout.Add(0, 0, 0, 0);
+            MapLayout.Add(1, -3, 4, 2);
+            MapLayout.Add(5, MapLayout.Radius, -MapLayout.Radius, 3);
+
+            string text = MapLayout.Encode();
+            MapLayout.Decode(text);
+
+            AssertEq(3, MapLayout.Count, "count survives");
+            AssertEq((byte)1, MapLayout.List[1].Type, "type[1]");
+            AssertEq((sbyte)-3, MapLayout.List[1].X, "x[1]");
+            AssertEq((sbyte)4, MapLayout.List[1].Z, "z[1]");
+            AssertEq((byte)2, MapLayout.List[1].Rot, "rot[1]");
+            AssertEq((sbyte)MapLayout.Radius, MapLayout.List[2].X, "edge x");
+            AssertEq((sbyte)-MapLayout.Radius, MapLayout.List[2].Z, "edge z");
+            MapLayout.Clear();
+        }
+
+        private static void TestMapLayoutEditing()
+        {
+            MapLayout.Clear();
+
+            MapLayout.Add(0, 2, 2, 0);
+            MapLayout.Add(3, 2, 2, 1);          // same cell: replaces
+            AssertEq(1, MapLayout.Count, "replace keeps one piece");
+            AssertEq((byte)3, MapLayout.List[0].Type, "replace type");
+
+            AssertEq(1, MapLayout.Erase(2, 2), "erase finds it");
+            AssertEq(0, MapLayout.Erase(2, 2), "erase again finds nothing");
+            AssertEq(0, MapLayout.Count, "empty after erase");
+
+            MapLayout.Add(1, 0, 0, 0);
+            MapLayout.Add(2, 0, 1, 0);
+            MapLayout.Clear();
+            AssertEq(0, MapLayout.Count, "clear");
+            AssertEq("", MapLayout.Encode(), "empty encoding");
+            MapLayout.Decode("");
+            AssertEq(0, MapLayout.Count, "decode of empty stays empty");
+        }
+
+        private static void TestMapLayoutGuards()
+        {
+            MapLayout.Clear();
+
+            MapLayout.Add(MapLayout.Palette, 0, 0, 0);       // no such piece
+            MapLayout.Add(-1, 0, 0, 0);                       // negative type
+            MapLayout.Add(0, MapLayout.Radius + 1, 0, 0);     // outside +x
+            MapLayout.Add(0, 0, -MapLayout.Radius - 1, 0);    // outside -z
+            AssertEq(0, MapLayout.Count, "illegal placements refused");
+
+            MapLayout.Add(0, 0, 0, 7);
+            AssertEq((byte)3, MapLayout.List[0].Rot, "rotation wrapped to 3");
+            MapLayout.Add(0, 1, 0, -1);
+            AssertEq((byte)3, MapLayout.List[1].Rot, "negative rotation wrapped");
+            MapLayout.Clear();
+        }
+
+        private static void TestMapLayoutExtent()
+        {
+            MapLayout.Extent(0, 0, out float w0, out float d0, out float h0);
+            AssertNear(2.00f, w0, 0.001f, "wall width");
+            AssertNear(0.42f, d0, 0.001f, "wall depth");
+            AssertNear(2.60f, h0, 0.001f, "wall height");
+
+            MapLayout.Extent(0, 1, out float w1, out float d1, out _);
+            AssertNear(d0, w1, 0.001f, "rotated width is depth");
+            AssertNear(w0, d1, 0.001f, "rotated depth is width");
+
+            // Every palette entry must have a positive, sane footprint.
+            for (int i = 0; i < MapLayout.Palette; i++)
+            {
+                MapLayout.Extent(i, 2, out float w, out float d, out float h);
+                Assert(w > 0.1f && d > 0.1f && h > 0.5f, "piece " + i + " extent");
+                Assert(w <= MapLayout.Cell + 0.001f && d <= MapLayout.Cell + 0.001f,
+                    "piece " + i + " fits its cell");
+            }
+        }
+
+        private static void TestMapLayoutTolerance()
+        {
+            MapLayout.Decode("nonsense");
+            AssertEq(0, MapLayout.Count, "unknown version ignored");
+
+            MapLayout.Decode("v1;0,1,2,3;garbage;4,x,9,9;1,0,0");
+            AssertEq(1, MapLayout.Count, "only the valid row survives");
+            AssertEq((byte)0, MapLayout.List[0].Type, "valid row type");
+
+            // Out-of-bounds and out-of-palette rows are dropped, but the rest
+            // of the payload still loads - a truncated join never throws.
+            MapLayout.Decode("v1;1,0,0,0;99,0,0,0;2,200,0,0;3,1,1,4");
+            AssertEq(2, MapLayout.Count, "bad rows dropped, good rows kept");
+            AssertEq((byte)3, MapLayout.List[1].Type, "last good row");
+            AssertEq((byte)0, MapLayout.List[1].Rot, "rotation masked");
+            MapLayout.Clear();
         }
 
         private static (Msg type, byte[] payload) OneMessage(byte[] framed)

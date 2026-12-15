@@ -235,6 +235,10 @@ namespace LastRing.Unity
                 WorldBuilder.MapCount - 1);
             PlayerName = "Player" + UnityEngine.Random.Range(100, 999);
 
+            // Player-authored cover is per-arena, so the menu's selected map
+            // decides which saved layout is live.
+            MapStore.Load((int)MapSel);
+
             Sfx.Init(gameObject);
             Tracers.Init(transform);
 
@@ -360,6 +364,13 @@ namespace LastRing.Unity
         private void Update()
         {
             if (Mode == AppMode.Menu) Paused = false;
+
+            // Android's back button (and Escape) exits the map maker first.
+            if (Editing)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape)) CloseMapEditor();
+                return;
+            }
             // Escape backs out of the layout editor first, then toggles pause.
             if (Mode != AppMode.Menu && Input.GetKeyDown(KeyCode.Escape))
             {
@@ -597,7 +608,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r8"; // v1.13: domination + gun game + interpolation
+        private const string DiagRev = "r9"; // v1.18: map layout + ortho editor
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -733,6 +744,7 @@ namespace LastRing.Unity
                     $"gyr={InputManager.GyroYaw:F0}/{InputManager.GyroPitch:F0} " +
                     $"mode={(int)ModeSel} map={(int)MapSel} " +
                     $"fps={Application.targetFrameRate} hz={Settings.RefreshRate()} " +
+                    $"rf={(Time.smoothDeltaTime > 0.0001f ? Mathf.RoundToInt(1f / Time.smoothDeltaTime) : 0)} " +
                     $"hudc={HudConfig.CustomCount} huds={HudConfig.SizeCount}");
                 _diagW.Flush();
             }
@@ -761,7 +773,8 @@ namespace LastRing.Unity
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
                     $"map={(int)WorldBuilder.Current} " +
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
-                    $"dp={WorldBuilder.Dressing} " +
+                    $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
+                    $"ml={WorldBuilder.LayoutPieces} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
                     TapDiag() +
@@ -782,6 +795,9 @@ namespace LastRing.Unity
         /// Temporary — remove once the report is pinned down.</summary>
         private void OnGUI()
         {
+            // The permanent debug line lives at the top-left; the map maker
+            // puts its own title there.
+            if (Editing) return;
             var prevMatrix = GUI.matrix;
             var prevColor = GUI.color;
             var prevSize = GUI.skin.label.fontSize;
@@ -827,7 +843,30 @@ namespace LastRing.Unity
 
         private void LateUpdate()
         {
-            if (Mode == AppMode.Menu)
+            if (Editing)
+            {
+                // Map maker: exact top-down orthographic view, which also
+                // means GUI cell rects are uniform squares - tap targets and
+                // drawn grid can never disagree.
+                var cam = _rig != null ? _rig.transform : Camera.main.transform;
+                var c = cam.GetComponent<Camera>();
+                if (c != null)
+                {
+                    c.orthographic = true;
+                    // Fit the whole editable ring in BOTH axes: on a portrait
+                    // screen the vertical size has to grow by 1/aspect.
+                    c.orthographicSize = MapFitSize(c) / Mathf.Max(1f, MapZoom);
+
+                    MapPanLimit(c.orthographicSize, c.aspect,
+                        out float mx, out float mz);
+                    MapPanX = Mathf.Clamp(MapPanX, -mx, mx);
+                    MapPanZ = Mathf.Clamp(MapPanZ, -mz, mz);
+                }
+
+                cam.position = new Vector3(MapPanX, 90f, MapPanZ);
+                cam.rotation = Quaternion.Euler(90f, 0f, 0f);
+            }
+            else if (Mode == AppMode.Menu)
             {
                 _orbit += Time.deltaTime * 0.055f;
                 var cam = _rig != null ? _rig.transform : Camera.main.transform;
@@ -994,10 +1033,13 @@ namespace LastRing.Unity
             MapSel = id;
             PlayerPrefs.SetInt("lobby.map", (int)id);
             PlayerPrefs.Save();
+            // Each arena carries its own hand-placed cover.
+            MapStore.Load((int)id);
             if (Mode != AppMode.Menu) return; // never swap geometry mid-match
             try
             {
                 WorldBuilder.Build(id);
+                WorldBuilder.RefreshLayout();
                 Physics.SyncTransforms();
                 PhysProbe();
             }
@@ -1005,6 +1047,94 @@ namespace LastRing.Unity
             {
                 BuildErr = e.GetType().Name + ": " + e.Message;
             }
+            Sfx.Play("click");
+        }
+
+        /* ================= in-game map maker ================= */
+
+        /// <summary>True while the map maker owns the screen: the menu HUD is
+        /// replaced by the grid editor and the camera looks straight down at
+        /// the live arena. Matches can't start in this state.</summary>
+        public bool Editing;
+
+        /// <summary>Editor camera: 1 shows the whole editable ring, 4 is the
+        /// closest look. Pan is in metres and clamped to the ring.</summary>
+        public float MapZoom = 1f;
+        public float MapPanX, MapPanZ;
+
+        /// <summary>Orthographic half-height that fits the ring inside the
+        /// editor bars, before zoom.</summary>
+        private static float MapFitSize(Camera c)
+        {
+            float half = MapLayout.Radius * MapLayout.Cell + 1f;
+            float fitY = half / 0.80f;
+            float fitX = half / 0.94f / Mathf.Max(0.2f, c.aspect);
+            return Mathf.Max(fitY, fitX);
+        }
+
+        /// <summary>How far the editor camera may slide at the current zoom,
+        /// so the view never leaves the arena.</summary>
+        private static void MapPanLimit(float size, float aspect,
+            out float maxX, out float maxZ)
+        {
+            float ext = MapLayout.Radius * MapLayout.Cell + 1f;
+            maxX = Mathf.Max(0f, ext - size * aspect);
+            maxZ = Mathf.Max(0f, ext - size);
+        }
+
+        public void ClampMapView()
+        {
+            var c = Camera.main;
+            if (c == null) return;
+            float size = MapFitSize(c) / Mathf.Max(1f, MapZoom);
+            MapPanLimit(size, c.aspect, out float mx, out float mz);
+            MapPanX = Mathf.Clamp(MapPanX, -mx, mx);
+            MapPanZ = Mathf.Clamp(MapPanZ, -mz, mz);
+        }
+
+        /// <summary>Open the map maker on the selected arena. The procedural
+        /// map is already built by SelectMap; rebuilding here is only a
+        /// safety net for a cold start.</summary>
+        public void OpenMapEditor()
+        {
+            if (Mode != AppMode.Menu) return;
+            MapStore.Load((int)MapSel);
+            try
+            {
+                WorldBuilder.Build(MapSel);
+                WorldBuilder.RefreshLayout();
+                Physics.SyncTransforms();
+                PhysProbe();
+            }
+            catch (System.Exception e)
+            {
+                BuildErr = e.GetType().Name + ": " + e.Message;
+            }
+            Editing = true;
+            MapZoom = 2f;
+            MapPanX = 0f;
+            MapPanZ = 0f;
+            Sfx.Play("click");
+        }
+
+        /// <summary>Leave the editor. The layout is already live in the arena;
+        /// only the camera has to go back to the menu orbit.</summary>
+        public void CloseMapEditor()
+        {
+            if (!Editing) return;
+            Editing = false;
+            MapStore.Save((int)MapSel);
+            var cam = Camera.main;
+            if (cam != null) cam.orthographic = false;
+            Sfx.Play("click");
+        }
+
+        /// <summary>Wipe the current arena's layout and its saved copy.</summary>
+        public void ClearLayout()
+        {
+            MapStore.Clear((int)MapSel);
+            WorldBuilder.RefreshLayout();
+            Physics.SyncTransforms();
             Sfx.Play("click");
         }
 
@@ -1411,15 +1541,21 @@ namespace LastRing.Unity
         {
             Proto.ReadWelcome(p, out int id, out Team team, out uint seed,
                 out GameState st, out MatchMode mode, out byte mapId,
-                out int teamSize, out var roster);
+                out string layout, out int teamSize, out var roster);
 
             MyId = id;
             MyTeam = team;
             _seed = seed;
             ModeSel = mode;
             MapSel = (MapId)mapId;
+            // The host owns the map AND the hand-placed cover: decode its
+            // layout before the arena is built, then re-apply so a map that
+            // was already built from the local menu picks up host pieces.
+            MapLayout.Decode(layout);
+            MapLayout.Enabled = !string.IsNullOrEmpty(layout);
             // The host owns map choice: rebuild before the sim captures solids.
             WorldBuilder.Build(MapSel);
+            WorldBuilder.RefreshLayout();
             Sim = NewSim(seed);
             Sim.Mode = mode;
             Sim.MapId = mapId;

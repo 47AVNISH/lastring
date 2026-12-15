@@ -51,6 +51,22 @@ namespace LastRing.Unity
         /// so the diag line can report it without a scene lookup.</summary>
         public static int Dressing;
 
+        /// <summary>How many procedural buildings the assembler rebuilt from
+        /// imported modules in the last build.</summary>
+        public static int Blocks;
+
+        /// <summary>City-builder modules: Resources key, native footprint width
+        /// and native height. Every module is ~2.0 x 2.0 in its own units.</summary>
+        private static readonly (string key, float h)[] BlockModules =
+        {
+            ("KayKit/City/building_A", 1.65f),
+            ("KayKit/City/building_B", 1.65f),
+            ("KayKit/City/building_C", 2.98f),
+            ("KayKit/City/building_D", 2.97f),
+            ("KayKit/City/building_E", 2.35f),
+            ("KayKit/City/building_F", 2.35f),
+        };
+
         // Per-map layout + palette. Counts are deliberately different so the
         // four arenas read as different places, not recolours of one street.
         private struct Style
@@ -149,6 +165,12 @@ namespace LastRing.Unity
             Obstacles.Clear();
             Solids.Clear();
             Dressing = 0;
+            Blocks = 0;
+            // Arena arrays were just emptied: the previous layout's start
+            // indices no longer mean anything.
+            _pieceSolid0 = -1;
+            _pieceObs0 = -1;
+            LayoutPieces = 0;
 
             var st = StyleFor(id);
             uint seed = MapSeed + (uint)id * 0x9E3779B1u;
@@ -164,6 +186,9 @@ namespace LastRing.Unity
             // spent) so polish can be generated AFTER the rocks without
             // shifting the seeded stream for anything above.
             var buildings = new List<(float x, float z, float w, float d, float h, float yaw)>();
+            // Child range of each procedural building, so the KayKit
+            // assembler below can hide exactly that building's parts.
+            var bparts = new List<(int first, int count)>();
             var trees = new List<Vector3>();
 
             // Ground — flat plane wearing a procedurally mottled texture.
@@ -251,7 +276,9 @@ namespace LastRing.Unity
                 made++;
                 var col = ColorFrom(st.Buildings[rng.Range(0, st.Buildings.Length)]);
                 float byaw = rng.Range(-6f, 6f);
+                int firstChild = _root.childCount;
                 BuildBuilding(kind, made, x, z, w, d, h, byaw, col, rng);
+                bparts.Add((firstChild, _root.childCount - firstChild));
                 AddObstacle(x, z, w + 1f, d + 1f, h);
                 buildings.Add((x, z, w, d, h, byaw));
             }
@@ -485,8 +512,34 @@ namespace LastRing.Unity
             // spawn) stays byte-identical; only the dressing differs.
             var drng = new Prng(seed ^ 0x51DEC0DEu);
 
-            foreach (var bb in buildings)
+            // City blocks: rebuild the procedural buildings from KayKit
+            // modules inside their existing footprints, then hide the box that
+            // stood there. Collision is untouched - it is the same AddObstacle
+            // box, and the modules fill it exactly.
+            var assembled = new bool[buildings.Count];
+            for (int i = 0; i < buildings.Count && i < bparts.Count; i++)
             {
+                var bb = buildings[i];
+                if (bb.w < 4f || bb.d < 4f) continue;
+                if (!AssembleBlock(bb.x, bb.z, bb.w, bb.d, bb.h, bb.yaw)) continue;
+
+                var (first, count) = bparts[i];
+                for (int c = 0; c < count; c++)
+                {
+                    var t = _root.GetChild(first + c);
+                    foreach (var rr in t.GetComponentsInChildren<Renderer>(true))
+                        rr.enabled = false;
+                }
+                assembled[i] = true;
+                Blocks++;
+            }
+
+            for (int i = 0; i < buildings.Count; i++)
+            {
+                // An assembled block already carries a water tower on every
+                // module roof; a second one would just float above the carpark.
+                if (assembled[i]) continue;
+                var bb = buildings[i];
                 if (bb.h < 7f || bb.w < 7f || bb.d < 7f) continue;
                 if (drng.NextDouble() > 0.6) continue;
                 var brot = Quaternion.Euler(0f, bb.yaw, 0f);
@@ -494,7 +547,7 @@ namespace LastRing.Unity
                     (drng.NextDouble() < 0.5 ? -1f : 1f) * (bb.w * 0.5f - 2.4f), bb.h,
                     (drng.NextDouble() < 0.5 ? -1f : 1f) * (bb.d * 0.5f - 2.4f));
                 Prop("KayKit/City/watertower", new Vector3(bb.x, 0f, bb.z) + brot * local,
-                    bb.yaw + drng.Range(-20f, 20f), 3.4f);
+                    bb.yaw + drng.Range(-20f, 20f), 3.4f, groundY: bb.h);
             }
 
             foreach (var bb in buildings)
@@ -528,6 +581,164 @@ namespace LastRing.Unity
             }
 
             StaticBatchingUtility.Combine(_root.gameObject);
+
+            // Hand-placed cover goes on last, after batching, so editing a
+            // layout never has to rebuild or un-batch the procedural arena.
+            ApplyLayout();
+        }
+
+        /* ================================================================
+         *  Map-maker cover (player-authored layout)
+         * ================================================================ */
+
+        private static Transform _pieceRoot;
+        private static int _pieceSolid0 = -1;
+        private static int _pieceObs0 = -1;
+
+        /// <summary>How many player-authored pieces the last apply placed.
+        /// A skipped piece (cell occupied by the arena) is not counted, so
+        /// host and client can compare the number in the diag log.</summary>
+        public static int LayoutPieces;
+
+        /// <summary>Re-apply the current layout to a live arena - the editor
+        /// calls this after every edit, and a joining client calls it once the
+        /// host's layout has arrived.</summary>
+        public static void RefreshLayout() => ApplyLayout();
+
+        /// <summary>(Re)build every piece of <see cref="MapLayout"/> in the
+        /// live arena. Collision bookkeeping is restored to the pre-layout
+        /// count first, so calling this on every edit neither leaks solids
+        /// nor disturbs the procedural map's own obstacles.</summary>
+        public static void ApplyLayout()
+        {
+            if (_root == null) return;
+
+            if (_pieceRoot != null)
+            {
+                // Deactivate before Destroy: Destroy is deferred to the end of
+                // the frame and a half-dead duplicate would keep colliders on.
+                _pieceRoot.gameObject.SetActive(false);
+                Object.Destroy(_pieceRoot.gameObject);
+                _pieceRoot = null;
+            }
+            if (_pieceSolid0 >= 0 && _pieceSolid0 <= Solids.Count)
+                Solids.RemoveRange(_pieceSolid0, Solids.Count - _pieceSolid0);
+            if (_pieceObs0 >= 0 && _pieceObs0 <= Obstacles.Count)
+                Obstacles.RemoveRange(_pieceObs0, Obstacles.Count - _pieceObs0);
+
+            _pieceSolid0 = Solids.Count;
+            _pieceObs0 = Obstacles.Count;
+            LayoutPieces = 0;
+
+            if (!MapLayout.Enabled || MapLayout.Count == 0) return;
+
+            _pieceRoot = new GameObject("MapPieces").transform;
+            _pieceRoot.SetParent(_root, false);
+
+            for (int i = 0; i < MapLayout.List.Count; i++)
+            {
+                var p = MapLayout.List[i];
+                if (CellBlocked(p.X, p.Z)) continue;
+                BuildPiece(p, MapLayout.WorldX(p.X), MapLayout.WorldZ(p.Z));
+            }
+        }
+
+        /// <summary>Whether the arena already owns the cell a piece would sit
+        /// in. Checked with the cell's full square (not the piece's thinner
+        /// profile) so a wall cannot be poked into a building wall, and so the
+        /// editor's greyed-out cells match what will actually spawn.</summary>
+        public static bool CellBlocked(int cellX, int cellZ)
+        {
+            float wx = MapLayout.WorldX(cellX);
+            float wz = MapLayout.WorldZ(cellZ);
+            const float half = MapLayout.Cell * 0.5f - 0.02f;
+            int end = _pieceSolid0 >= 0 ? _pieceSolid0 : Solids.Count;
+
+            for (int i = 0; i < end; i++)
+            {
+                var s = Solids[i];
+                if (wx + half > s.MinX && wx - half < s.MaxX &&
+                    wz + half > s.MinZ && wz - half < s.MaxZ) return true;
+            }
+            return false;
+        }
+
+        private static void BuildPiece(MapLayout.Piece p, float x, float z)
+        {
+            MapLayout.Extent(p.Type, p.Rot, out float w, out float d, out float h);
+            var rot = Quaternion.Euler(0f, p.Rot * 90f, 0f);
+            var b = new Vector3(x, 0f, z);
+            var col = ColorFrom(MapLayout.ColorOf(p.Type));
+            var dark = Mul(col, 0.72f);
+
+            switch (p.Type)
+            {
+                case 0:  // concrete wall: slab + coping
+                    PiecePart("mm_wall", b, rot, new Vector3(0f, h * 0.46f, 0f),
+                        new Vector3(w, h * 0.92f, d), col);
+                    PiecePart("mm_wall_cap", b, rot, new Vector3(0f, h * 0.95f, 0f),
+                        new Vector3(w + 0.06f, h * 0.09f, d + 0.08f), dark);
+                    break;
+
+                case 1:  // timber crate: body, lid, two corner straps
+                    PiecePart("mm_crate", b, rot, new Vector3(0f, h * 0.5f, 0f),
+                        new Vector3(w, h, d), col);
+                    PiecePart("mm_crate_lid", b, rot, new Vector3(0f, h - 0.05f, 0f),
+                        new Vector3(w * 1.03f, 0.10f, d * 1.03f), dark);
+                    PiecePart("mm_crate_strap", b, rot, new Vector3(0f, h * 0.5f, 0f),
+                        new Vector3(w * 1.02f, 0.09f, d * 1.02f), dark);
+                    break;
+
+                case 2:  // container: body + corrugation ribs
+                    PiecePart("mm_box", b, rot, new Vector3(0f, h * 0.5f, 0f),
+                        new Vector3(w, h, d), col, 0.4f, 0.3f);
+                    for (int i = 0; i < 2; i++)
+                        PiecePart("mm_box_rib", b, rot,
+                            new Vector3(0f, h * (0.34f + i * 0.34f), 0f),
+                            new Vector3(w * 1.015f, 0.10f, d * 1.015f), dark);
+                    break;
+
+                case 3:  // sandbag low wall: body + capped top row
+                    PiecePart("mm_low", b, rot, new Vector3(0f, h * 0.45f, 0f),
+                        new Vector3(w, h * 0.9f, d), col, 0.15f);
+                    PiecePart("mm_low_top", b, rot, new Vector3(0f, h * 0.94f, 0f),
+                        new Vector3(w, h * 0.16f, d * 1.16f), dark, 0.15f);
+                    break;
+
+                case 4:  // tower: tall block with a dark observation band
+                    PiecePart("mm_tower", b, rot, new Vector3(0f, h * 0.5f, 0f),
+                        new Vector3(w, h, d), col, 0.5f, 0.25f);
+                    PiecePart("mm_tower_slit", b, rot,
+                        new Vector3(0f, h * 0.74f, d * 0.5f + 0.03f),
+                        new Vector3(w * 0.66f, h * 0.16f, 0.10f), ColorFrom(0x1A2228));
+                    PiecePart("mm_tower_cap", b, rot, new Vector3(0f, h + 0.06f, 0f),
+                        new Vector3(w * 1.12f, 0.12f, d * 1.12f), dark);
+                    break;
+
+                default:  // jersey barrier: wide foot, tapered body, stripe
+                    PiecePart("mm_jersey_foot", b, rot, new Vector3(0f, 0.17f, 0f),
+                        new Vector3(w, 0.34f, d * 1.18f), dark);
+                    PiecePart("mm_jersey", b, rot,
+                        new Vector3(0f, 0.34f + (h - 0.34f) * 0.5f, 0f),
+                        new Vector3(w, h - 0.34f, d * 0.72f), col);
+                    PiecePart("mm_jersey_band", b, rot, new Vector3(0f, h * 0.78f, 0f),
+                        new Vector3(w * 1.01f, 0.16f, d * 0.78f),
+                        ColorFrom(0xD8D5CC));
+                    break;
+            }
+
+            AddObstacle(x, z, w, d, h);
+            LayoutPieces++;
+        }
+
+        /// <summary>One cube of a map-maker piece, parented to the piece root
+        /// so a re-apply can throw the whole lot away in one go.</summary>
+        private static void PiecePart(string name, Vector3 b, Quaternion rot,
+            Vector3 local, Vector3 size, Color c, float smooth = -1f, float metal = 0f)
+        {
+            var go = Make(PrimitiveType.Cube, name, b + rot * local, size, c, rot,
+                smooth, metal);
+            if (_pieceRoot != null) go.transform.SetParent(_pieceRoot, true);
         }
 
         /* ================================================================
@@ -866,13 +1077,113 @@ namespace LastRing.Unity
         /// Used for dressing that has no procedural stand-in, so a build
         /// without the pack simply has fewer street props.</summary>
         private static GameObject Prop(string key, Vector3 pos, float yaw,
-            float target, bool byWidth = false)
+            float target, bool byWidth = false, float groundY = 0f)
         {
             if (!ModelLibrary.Has(key)) return null;
             var go = ModelLibrary.Spawn(key, _root, pos, yaw, target,
-                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height);
+                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height, groundY);
             if (go != null) Dressing++;
             return go;
+        }
+
+        /// <summary>Rebuild one procedural building from KayKit city modules.
+        ///
+        /// A module is not a storey: it is a *complete* little building (2 m
+        /// square) with its own plinth, roof slab and rooftop props, one to
+        /// three storeys tall. So they are tiled once across the footprint and
+        /// stretched uniformly in height - never stacked. Stacking put one
+        /// module's roof and water tower inside the next one, which is what
+        /// made the first v1.18 blocks look like open scaffolding with tanks
+        /// growing out of the walls.
+        ///
+        /// The chosen grid and module minimise the horizontal distortion that
+        /// filling the collision box exactly requires; height is exact by
+        /// construction, so the mesh the player sees matches the box the sim
+        /// already owns - no invisible walls, no bullets stopping in mid air
+        /// above a short model.</summary>
+        private static bool AssembleBlock(float x, float z, float w, float d, float h,
+            float yaw)
+        {
+            int bestMod = 0, bestNx = 1, bestNz = 1;
+            float bestScore = float.MaxValue;
+
+            for (int m = 0; m < BlockModules.Length; m++)
+            {
+                // Uniform cell side at this module's natural aspect.
+                float cell = 2f * (h / BlockModules[m].h);
+                for (int nx = 1; nx <= 3; nx++)
+                for (int nz = 1; nz <= 3; nz++)
+                {
+                    float ex = Mathf.Abs(w / (nx * cell) - 1f);
+                    float ez = Mathf.Abs(d / (nz * cell) - 1f);
+                    if (ex > 0.55f || ez > 0.55f) continue;
+
+                    // Prefer a small stretch, then the fewest modules.
+                    float score = ex + ez + (nx * nz - 1) * 0.06f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestMod = m;
+                        bestNx = nx;
+                        bestNz = nz;
+                    }
+                }
+            }
+
+            if (bestScore == float.MaxValue)
+            {
+                // Nothing lands inside the tolerance (very tall or very thin
+                // block): take the module closest to the height and accept the
+                // stretch rather than leaving a hole in the city.
+                bestMod = 0;
+                float bestErr = float.MaxValue;
+                for (int m = 0; m < BlockModules.Length; m++)
+                {
+                    float err = Mathf.Abs(BlockModules[m].h * 2f - h);
+                    if (err < bestErr) { bestErr = err; bestMod = m; }
+                }
+                bestNx = 1;
+                bestNz = 1;
+            }
+
+            string key = BlockModules[bestMod].key;
+            float cellW = w / bestNx;
+            float cellD = d / bestNz;
+            var rot = Quaternion.Euler(0f, yaw, 0f);
+            var centre = new Vector3(x, 0f, z);
+
+            for (int ix = 0; ix < bestNx; ix++)
+            for (int iz = 0; iz < bestNz; iz++)
+            {
+                float lx = -w * 0.5f + cellW * (ix + 0.5f);
+                float lz = -d * 0.5f + cellD * (iz + 0.5f);
+                var pos = centre + rot * new Vector3(lx, 0f, lz);
+
+                var go = ModelLibrary.Spawn(key, _root, pos, yaw,
+                    cellW * 0.995f, ModelLibrary.Fit.Width, 0f);
+                if (go == null) return false;
+
+                var rs = go.GetComponentsInChildren<Renderer>();
+                if (rs.Length == 0) continue;
+
+                var b = rs[0].bounds;
+                for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+
+                // X already equals the cell width. Force the height to the
+                // collision height and the depth to the cell depth, so the
+                // visible block can never poke through its own AABB.
+                var ls = go.transform.localScale;
+                if (b.size.y > 0.05f) ls.y *= h / b.size.y;
+                if (b.size.z > 0.05f) ls.z *= cellD / b.size.z;
+                go.transform.localScale = ls;
+
+                // Re-ground after the vertical scale (min.y is 0 in the
+                // module's own space, but stay honest for imported variants).
+                var nb = rs[0].bounds;
+                for (int i = 1; i < rs.Length; i++) nb.Encapsulate(rs[i].bounds);
+                go.transform.position += Vector3.up * (0f - nb.min.y);
+            }
+            return true;
         }
 
         /// <summary>Swap freshly built procedural prop visuals for a CC0

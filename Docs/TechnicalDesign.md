@@ -49,18 +49,18 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.13)
+## 2. Current build status (v1.18)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.13` |
-| Android `versionCode` | `14` |
-| Diag revision | `r8` |
-| Protocol | `9` (v9 adds Domination flags + Gun Game tier) |
-| APK | `Builds/Android/LastRing.apk` (~16.3 MB) |
+| `bundleVersion` | `1.18` |
+| Android `versionCode` | `19` |
+| Diag revision | `r9` |
+| Protocol | `10` (v10 adds the map-maker layout to `Welcome`) |
+| APK | `Builds/Android/LastRing.apk` (~16.6 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
-| Core tests | 51/51 passing |
+| Core tests | 59/59 passing |
 | APK symbol check | 106/106 (`APK13_VERIFY_OK`) |
 
 ### 2.1 Feature inventory
@@ -73,11 +73,13 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - Domination: 3 flags, capture rings, 1 pt/flag/s, first to 200, 8-minute cap.
 - Gun Game: 6-step ladder, pistol kill ends the match, tier persists through death.
 - Touch controls, gamepad-free desktop controls, gyro aim, ADS with per-weapon reticles, FPP/TPP toggle, settings, locker/skins, HUD customiser, pause, results/scoreboard.
-- 120 Hz-ready interpolation, FPS cap setting, MSAA/shadow quality.
+- **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
+- **In-game map maker**: per-arena 2 m grid, six-piece palette, tap/drag placement, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
+- 120 Hz-ready interpolation (30 Hz snapshots + short extrapolation), FPS cap setting, MSAA/shadow quality.
 
 **Deliberately missing**
 - Online ranked, accounts, MMR, seasons.
-- In-game map creator.
+- Spawn/flag/vehicle placement in the map maker (cover only for now); share codes.
 - Server-authoritative hit validation.
 - Voip, friends list, party system.
 - Reconnect after disconnect.
@@ -373,22 +375,28 @@ When you add a field: bump `ProtocolVersion`, append it at the **end** of each r
 
 ### 5.5 Interpolation (the "120 Hz" feature)
 
-Simulation and network stay at 50/20 Hz. Rendering is decoupled:
+Simulation stays at 50 Hz, snapshots at 30 Hz (`Rules.SnapshotHz`). Rendering
+is decoupled:
 
 - Every remote pose is timestamped (`PlayerVisual.QueueSnapshot(time, …)`).
 - Host stamps with its monotonic `_simClock`; clients stamp with `Time.time`.
 - Render one step behind the clock and lerp between the two bracketing poses:
   - host: `_simClock - SimStep`
-  - client: `Time.time - Rules.InterpDelay` (0.12 s)
-- A 120 Hz display therefore draws a new interpolated pose every frame instead of stepping at 20 Hz.
+  - client: `Time.time - Rules.InterpDelay` (0.10 s)
+- When the render clock runs past the newest sample (one late packet), the
+  visual extrapolates for up to 1.5 sample spans along the last known velocity
+  instead of freezing. A freeze is one dropped pose; at 120 Hz that is four
+  frames of stutter, which is why the short extrapolation exists.
+- A 120 Hz display therefore draws a new interpolated pose every frame instead of stepping at 30 Hz.
 
-**Cost:** zero extra bandwidth. **Trade-off:** remotes are shown ~120 ms in the past (hides jitter/loss); your own movement is client-predicted, so it still feels instant.
+**Cost:** zero extra bandwidth. **Trade-off:** remotes are shown ~100 ms in the past (hides jitter/loss); your own movement is client-predicted, so it still feels instant.
 
 ### 5.6 Interpolation edge cases
 
-- If the buffer starves (<2 samples), snap to the newest pose rather than extrapolate — extrapolation caused rubber-banding in earlier builds.
+- A sample gap larger than 1.5 spans, or a jump over 10 m (10 000 in squared
+  units), snaps instead of extrapolating/sliding: respawns, vehicles, revives.
 - Teleports/respawns must call `PlayerVisual.Teleport` to clear the queue; otherwise the body slides across the map.
-- Pistol/sniper one-shots and DBNO transitions should not be interpolated across the death — `SetDead` clears the buffer.
+- Pistol/sniper one-shots and DBNO transitions should not be interpolated across the death – `SetDead` clears the buffer.
 
 ---
 
@@ -511,7 +519,66 @@ one authority, one snapshot format and one set of rules.
 
 ---
 
+### 6.10 Map maker (`Core/MapLayout.cs`, `Unity/MapStore.cs`, `HUD.DrawMapEditor`)
+
+**Data model.** A layout is a list of pieces on a 2 m grid
+(`MapLayout.Cell = 2`, radius 28 cells = ±56 m, inside the 60 m arena half):
+
+```
+struct Piece { byte Type; sbyte X, Z; byte Rot; }   // rot = quarter turns
+```
+
+Six palette entries (indices are serialised, never reorder): 0 wall, 1 crate,
+2 container, 3 low wall, 4 tower, 5 barrier. `MapLayout.Extent(type, rot)`
+is the single source of truth for footprint and height: the editor swatch,
+the placed mesh and the `MatchSim.Solid` all read it, so a wall can never be
+wider than the thing bullets stop on.
+
+**Encoding.** `"v1;t,x,z,r;…"` – a 60-piece layout is ~600 bytes and travels in
+`Welcome` as a normal string. `Decode` is deliberately tolerant: a malformed
+row is dropped, not thrown, because the payload arrives mid-join.
+
+**Apply order (the invariant).** `WorldBuilder.Build` runs the seeded
+procedural pass exactly as before, batches it, and only then calls
+`ApplyLayout()`. Pieces are parented to a separate `MapPieces` root and their
+solids are the last entries in `Solids`/`Obstacles`; `ApplyLayout` remembers
+the first index of each list, so a re-apply truncates back to it and rebuilds.
+A layout edit therefore never disturbs a building, tree, crate, loot spawn,
+flag, station or vehicle. The dressing pass already uses its own `Prng`; the
+layout uses no RNG at all.
+
+**Occupancy.** `WorldBuilder.CellBlocked(x, z)` tests the cell's full square
+against the *pre-layout* solids. The editor greys the cell and refuses the
+tap; `ApplyLayout` repeats the test so a stale client cannot spawn a piece
+inside a building. Spawn search already avoids solids, so a layout cannot trap
+a player.
+
+**Editor.** `GameManager.Editing` swaps the menu for a top-down orthographic
+camera (`MapFitSize` fits the ring between the editor bars; `MapZoom` 1–4 with
+pinch/wheel; `MapPanX/Z` clamped to the ring). `HUD.DrawMapEditor` projects
+cell centres through that camera with `HudLayout.PxToGui`, which makes every
+cell an exact square on screen. One finger/tap places, drag paints, two
+fingers pan and pinch, right-drag + wheel do the same on desktop. Live
+re-application is throttled to 0.3 s during a drag so a phone does not rebuild
+the arena on every cell touched; the 2D overlay updates instantly.
+
+**Persistence.** `MapStore` keeps one text layout per arena
+(`PlayerPrefs "mml.<mapId>"` plus `mml.on`). The host sends its layout in
+`Welcome`; a client decodes it, sets `MapLayout.Enabled` from whether the
+string is non-empty, builds and refreshes. A host with no layout sends `""`,
+so clients get the clean procedural map.
+
+**Cost.** A typical layout is 10–60 pieces → 20–150 extra primitives and the
+same number of solids. `Solids` is scanned linearly by movement and bullets, so
+keep a layout in the low hundreds; the editor shows the live count.
+
+**How to add a piece type:** append to `Name`, `ColorOf` and `Extent` (never
+insert), add a case in `WorldBuilder.BuildPiece`, bump `Palette`, and add an
+extent assertion to the map-layout tests.
+
 ## 7. Art pipeline
+
+
 
 ### 7.1 Why a hybrid, and what size really costs
 
@@ -562,6 +629,21 @@ with no procedural stand-in (bench, hydrant, bin, water tower) are spawned by a
 **second** `Prng` seeded from `seed ^ 0x51DEC0DE`, after every gameplay
 structure has been placed, so adding or removing dressing cannot shift a
 building, tree, crate or loot spawn. Credits: `Docs/CREDITS.md`.
+
+**Buildings are assembled from modules.** `WorldBuilder.AssembleBlock` replaces
+each procedural block that is at least 4×4 m with a grid of KayKit
+`building_A..F` modules inside the same footprint, hides the box that stood
+there and leaves the `Solid` untouched. A module is *not* a storey: it is a
+complete 2 m shop or apartment with its own plinth, roof slab and rooftop
+water tower, one to three storeys tall. So modules are tiled **once** across
+the footprint and stretched in height to the collision height — never stacked,
+because a stacked module's roof and tank end up inside the next one, which
+reads as open scaffolding with barrels growing out of the walls. The grid
+(`nx`, `nz` 1–3) and the module are chosen per building to minimise horizontal
+distortion, height is exact, and the extra `watertower` roof prop is skipped on
+assembled blocks (every module already has one). The dressing `Prng` drives
+nothing in the assembler, so a missing pack merely leaves the procedural box
+visible.
 
 **Soldiers stay procedural.** A CC0 medieval character set was evaluated and
 dropped: the silhouette does not fit a modern military shooter, and the
@@ -878,7 +960,11 @@ Menu coordinates (GUI units at 1280×720): mode row 1 `y≈297`, mode row 2 `y�
 
 **What I would do first:** Phase A. It improves the LAN game (no host advantage), reuses `Core`, and is a prerequisite for everything else. It is also the change that makes `Fire` server-validated — the single biggest correctness win.
 
-### 12.3 In-game map creator ("Forge") — the PUBGM World of Wonder analogue
+### 12.3 In-game map creator ("Forge") – the PUBGM World of Wonder analogue
+
+**Status: Phase 1 shipped in v1.18** (see §6.10): per-arena 2 m grid, six
+cover pieces, tap/drag/pinch editor, autosave, layout carried in `Welcome`.
+The rest of this section is the plan for the phases after that.
 
 **Why it is feasible here:** maps are already data, not scenes. `WorldBuilder` is a deterministic function of `(MapId, seed)`. A custom map is just a *layout* the host validates and everyone rebuilds locally.
 

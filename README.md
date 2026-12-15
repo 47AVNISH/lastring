@@ -72,11 +72,13 @@ arena and UI are all created from code.
 
 Landscape orientation is preconfigured. Everything (arena, weapons, sounds,
 UI) is generated at runtime — the build has no asset bundles to ship.
-The art is a hybrid: procedural weapons, buildings and street furniture, plus
+The art is a hybrid: procedural weapons and street furniture, plus
 **CC0** imported sets loaded by `ModelLibrary.cs` and normalised at runtime:
 Kenney trees/rocks/cars and KayKit **City Builder** props (dumpsters, bushes,
-crates, streetlights, benches, hydrants, bins, rooftop water towers). Soldiers
-are procedural, built from primitives in `PlayerVisual.cs`. Every imported
+crates, streetlights, benches, hydrants, bins, rooftop water towers). City
+blocks are assembled from KayKit `building_A..F` modules inside their existing
+collision boxes. Soldiers are procedural, built from primitives in
+`PlayerVisual.cs`. Every imported
 model is cosmetic
 and falls back to its procedural stand-in if the file is missing, so collision
 and the seeded map stay identical. Guns keep their rarity accents and muzzle
@@ -167,9 +169,19 @@ exist **only** in solo - a hosted LAN match is always humans only.
 * **Motion aim (gyro)**: an optional absolute-attitude gyro adds fine aim on
   top of touch drag (sensitivity + invert in Settings). It reads deltas in the
   Earth-fixed frame, so screen orientation and walking do not drift the view.
-* **120 Hz-ready rendering**: the host still simulates and networks at 50/20 Hz,
-  but remote bodies replay stamped poses on a render clock, so a 120 Hz phone
-  draws smooth motion instead of 20 Hz stepping — no extra bandwidth.
+* **In-game map maker**: **MAP MAKER** on the main menu opens a top-down
+  orthographic view of the selected arena with a 2 m grid. Pick a piece from
+  the palette (wall, crate, container, low wall, tower, barrier), tap a cell
+  to place, drag to paint a line, two-finger drag to pan and pinch to zoom
+  (scroll + right-drag on desktop). Pieces go down *after* the procedural map,
+  so nothing moves - they only add cover, and the editor refuses cells the
+  arena already occupies. The layout saves per arena and travels to every
+  joining client in the handshake, so all eight players fight over the same
+  hand-built cover.
+* **120 Hz-ready rendering**: the host still simulates at 50 Hz and streams
+  30 Hz snapshots, but remote bodies replay stamped poses on a render clock,
+  so a 120 Hz phone draws smooth motion instead of 30 Hz stepping - no extra
+  bandwidth.
 
 ## Architecture
 
@@ -181,7 +193,7 @@ exist **only** in solo - a hosted LAN match is always humans only.
   remote players, procedural arena, IMGUI HUD + minimap.
 * **`Net/`** — host-authoritative TCP (length-prefixed binary frames,
   `Proto`), UDP broadcast room discovery. The host runs the simulation at
-  50 Hz and streams 20 Hz snapshots; clients predict their own movement and
+  50 Hz and streams 30 Hz snapshots; clients predict their own movement and
   run a deterministic copy of the zone.
 
 ### Test the core
@@ -191,7 +203,7 @@ cd tests
 dotnet run
 ```
 
-54 tests cover the RNG, the wire protocol (including stream reassembly),
+59 tests cover the RNG, the wire protocol (including stream reassembly),
 the shrinking zone, damage/respawn/pickup rules, the loot system (rarity,
 attachments, armor/helmet damage rules, grenades, medkit channels, weapon
 slots), DBNO knockdowns/revives (bleed-out credit, channel cancels, downed
@@ -206,7 +218,10 @@ funding, message/event round-trips), classes (lobby pick gating, ability
 cooldown/effect rules — healing, reveal, overcharge, slipstream — plus snapshot
 and event round-trips), Domination (capture progress, contest stalls, flag
 scoring, protocol v9 flag round-trips), Gun Game (kill promotion, tier kept on
-respawn, pistol finish) and a full simulated 4v4 match to completion.
+respawn, pistol finish) and a full simulated 4v4 match to completion. The map
+maker's layout format is covered by encode/decode round-trips, replace/erase
+semantics, bounds and palette guards, rotated footprints and tolerant parsing
+of a malformed join payload.
 
 ### Compile check (no Unity license needed)
 

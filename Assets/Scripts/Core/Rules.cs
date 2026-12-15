@@ -559,11 +559,12 @@ namespace LastRing.Core
         // Networking
         public const int TcpPort = 47777;              // game traffic
         public const int UdpDiscoveryPort = 47778;     // LAN room discovery
-        public const float SnapshotHz = 20f;           // state broadcast rate
-        public const float ClientSendHz = 20f;
-        public const float InterpDelay = 0.12f;        // remote-player buffer
+        public const float SnapshotHz = 30f;           // state broadcast rate
+        public const float ClientSendHz = 30f;
+        public const float InterpDelay = 0.10f;        // remote-player buffer
+        public const float SnapshotPeriod = 1f / SnapshotHz;
         public const float ClientTimeout = 6f;
-        public const int ProtocolVersion = 9;         // v9: domination flags + gun-game tier
+        public const int ProtocolVersion = 10;        // v10: map layout in Welcome
         public const string GameName = "LastRing";
     }
 

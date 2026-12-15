@@ -38,6 +38,27 @@ namespace LastRing.Unity
         private bool _settingsOpen;
         private bool _lockerOpen;
 
+        // Map maker: selected palette entry (Palette = eraser), rotation for
+        // the next piece, and the cached "cell already taken by the arena"
+        // grid so a tap can be refused before it is written.
+        private int _mapTool;
+        private int _mapRot;
+        private bool[,] _mapFree;
+        private int _mapFreeFor = -1;
+        private int _mapPaintX = int.MinValue;
+        private int _mapPaintZ = int.MinValue;
+        private bool _mapDirty;
+        private float _mapRefreshAt;
+        private string _mapMsg = "";
+        private float _mapMsgUntil;
+        private Rect _mapTopBar;
+        private Rect _mapBottomBar;
+        private GUIStyle _mapTitle, _mapInfo;
+        private float _mapPinchDist;
+        private Vector2 _mapPinchMid;
+        private bool _mapPanning;
+        private Vector2 _mapPanLast;
+
         private void Awake()
         {
             I = this;
@@ -82,7 +103,8 @@ namespace LastRing.Unity
 
                 if (_gm.Mode == AppMode.Menu)
                 {
-                    DrawMenu(w, h);
+                    if (_gm.Editing) DrawMapEditor(w, h);
+                    else DrawMenu(w, h);
                 }
                 else
                 {
@@ -217,10 +239,17 @@ namespace LastRing.Unity
                 _gm.HostGame(solo: true);
 
             // Settings + Locker share their own row (half width each).
-            if (Button(new Rect(cx - bw * 0.5f, yKit, mw, 48f), "SETTINGS", _btnKit))
+            // Settings + Locker + map maker share a row. The map maker is the
+            // only way a player's own cover reaches a match, so it lives on
+            // the main menu rather than inside settings.
+            float third = (bw - 16f) / 3f;
+            if (Button(new Rect(cx - bw * 0.5f, yKit, third, 48f), "SETTINGS", _btnMode))
                 _settingsOpen = true;
-            if (Button(new Rect(cx + 4f, yKit, mw, 48f), "LOCKER", _btnKit))
+            if (Button(new Rect(cx - bw * 0.5f + third + 8f, yKit, third, 48f), "LOCKER", _btnMode))
                 _lockerOpen = true;
+            if (Button(new Rect(cx - bw * 0.5f + (third + 8f) * 2f, yKit, third, 48f),
+                "MAP MAKER", _btnMode))
+                _gm.OpenMapEditor();
 
             // Discovered rooms.
             float ry = yRooms;
@@ -705,6 +734,402 @@ namespace LastRing.Unity
                     2.6f, col);
             }
         }
+
+        /* ================= map maker ================= */
+
+        /// <summary>Top-down grid editor over the live arena. Tapping a cell
+        /// writes a piece into <see cref="MapLayout"/>, which the arena
+        /// applies immediately, so what the player draws is what the match
+        /// will contain. The grid is projected through the orthographic
+        /// editor camera, so a cell is exactly a square on screen.</summary>
+        private void DrawMapEditor(float w, float h)
+        {
+            if (_mapTitle == null)
+            {
+                _mapTitle = new GUIStyle(_label)
+                {
+                    fontSize = 26,
+                    fontStyle = FontStyle.Bold,
+                };
+                _mapTitle.normal.textColor = new Color(1f, 0.93f, 0.55f);
+                _mapInfo = new GUIStyle(_small)
+                {
+                    fontSize = 17,
+                    alignment = TextAnchor.MiddleLeft,
+                };
+                _mapInfo.normal.textColor = new Color(1f, 1f, 1f, 0.8f);
+            }
+
+            EnsureMapFree();
+
+            // --- grid + pieces ------------------------------------------
+            var cam = Camera.main;
+            float sx, sy;
+            Vector2 o;
+            if (cam != null && cam.orthographic)
+            {
+                o = HudLayout.PxToGui(cam.WorldToScreenPoint(Vector3.zero));
+                var ex = HudLayout.PxToGui(
+                    cam.WorldToScreenPoint(new Vector3(1f, 0f, 0f)));
+                var ez = HudLayout.PxToGui(
+                    cam.WorldToScreenPoint(new Vector3(0f, 0f, 1f)));
+                sx = ex.x - o.x;
+                sy = o.y - ez.y;
+            }
+            else
+            {
+                // Camera switches on the frame after the editor opens.
+                o = new Vector2(w * 0.5f, h * 0.5f);
+                sx = sy = 0f;
+            }
+
+            if (sx > 0.001f && sy > 0.001f)
+            {
+                DrawMapGrid(o, sx, sy);
+                DrawMapPieces(o, sx, sy);
+            }
+
+            // --- top bar (after the grid, so it is never overdrawn) ------
+            _mapTopBar = new Rect(0f, 0f, w, 78f);
+            DrawPanel(_mapTopBar, 0.82f);
+
+            GUI.Label(new Rect(20f, 8f, 340f, 34f), "MAP MAKER", _mapTitle);
+            GUI.Label(new Rect(20f, 42f, 460f, 26f),
+                WorldBuilder.Name(_gm.MapSel) + "   ·   " + MapLayout.Count +
+                " PIECES   ·   " +
+                (_mapTool >= MapLayout.Palette
+                    ? "ERASER"
+                    : MapLayout.CountType(_mapTool) + " " + MapLayout.Name(_mapTool)),
+                _mapInfo);
+
+            float bx = w - 16f;
+            var done = new Rect(bx - 108f, 15f, 108f, 48f); bx = done.x - 8f;
+            var clear = new Rect(bx - 108f, 15f, 108f, 48f); bx = clear.x - 8f;
+            var save = new Rect(bx - 108f, 15f, 108f, 48f);
+
+            if (Button(save, "SAVE", _btn))
+            {
+                MapStore.Save((int)_gm.MapSel);
+                Flash("LAYOUT SAVED");
+                Sfx.Play("click");
+            }
+            if (Button(clear, "CLEAR", _btn))
+            {
+                _gm.ClearLayout();
+                _mapPaintX = int.MinValue;
+                Flash("LAYOUT CLEARED");
+            }
+            if (Button(done, "DONE", _btnBig))
+            {
+                _gm.CloseMapEditor();
+                return;
+            }
+
+            // --- bottom palette -----------------------------------------
+            const float botH = 108f;
+            _mapBottomBar = new Rect(0f, h - botH, w, botH);
+            DrawPanel(_mapBottomBar, 0.86f);
+
+            int slots = MapLayout.Palette + 2;   // pieces + ERASE + ROTATE
+            float pad = 12f, gap = 8f;
+            float bw2 = Mathf.Max(64f, (w - pad * 2f - gap * (slots - 1)) / slots);
+            float by = h - botH + 12f;
+
+            for (int i = 0; i < MapLayout.Palette; i++)
+            {
+                var r = new Rect(pad + i * (bw2 + gap), by, bw2, 50f);
+                if (Button(r, MapLayout.Name(i), _btnMode)) _mapTool = i;
+                DrawRect(new Rect(r.x + 8f, r.y + 8f, 12f, 12f),
+                    Rgb(MapLayout.ColorOf(i)));
+                DrawRect(new Rect(r.x + 6f, r.yMax - 7f, r.width - 12f, 4f),
+                    i == _mapTool ? Accent : new Color(1f, 1f, 1f, 0.18f));
+            }
+
+            var er = new Rect(pad + MapLayout.Palette * (bw2 + gap), by, bw2, 50f);
+            if (Button(er, "ERASE", _btnMode)) _mapTool = MapLayout.Palette;
+            DrawRect(new Rect(er.x + 6f, er.yMax - 7f, er.width - 12f, 4f),
+                _mapTool >= MapLayout.Palette ? Accent : new Color(1f, 1f, 1f, 0.18f));
+
+            var rot = new Rect(er.x + bw2 + gap, by, bw2, 50f);
+            if (Button(rot, "ROT " + _mapRot * 90 + "°", _btnMode))
+                _mapRot = (_mapRot + 1) & 3;
+
+            GUI.Label(new Rect(pad, by + 56f, w - pad * 2f, 24f),
+                _mapMsgUntil > Time.time
+                    ? _mapMsg
+                    : "TAP A CELL TO PLACE   ·   DRAG TO PAINT   ·   PINCH TO ZOOM   ·   TWO-FINGER DRAG TO PAN",
+                _mapInfo);
+
+            // Hover and tap go last: the bars' rects are known by now, so a
+            // tap on SAVE/CLEAR can never also place a piece under the button.
+            var ptr = PointerGui();
+            bool overUi = ptr.HasValue &&
+                (_mapTopBar.Contains(ptr.Value) || _mapBottomBar.Contains(ptr.Value));
+            if (sx > 0.001f && sy > 0.001f &&
+                !MapGesture(sx, sy, overUi))
+                DrawMapPointer(o, sx, sy);
+
+            // Saving and rebuilding the arena every painted cell would stutter
+            // a drag on a phone, so the live apply is throttled; the 2D overlay
+            // already shows each piece the moment it is written.
+            bool down = PaintDown();
+            if (_mapDirty && (!down || Time.unscaledTime >= _mapRefreshAt))
+            {
+                _mapDirty = false;
+                _mapRefreshAt = Time.unscaledTime + 0.30f;
+                WorldBuilder.RefreshLayout();
+                Physics.SyncTransforms();
+                MapStore.Save((int)_gm.MapSel);
+            }
+        }
+
+        private void DrawMapGrid(Vector2 o, float sx, float sy)
+        {
+            const float R = MapLayout.Radius;
+            var line = new Color(1f, 1f, 1f, 0.16f);
+            float span = (2f * R + 1f) * MapLayout.Cell;
+
+            for (int i = -MapLayout.Radius; i <= MapLayout.Radius + 1; i++)
+            {
+                float gx = o.x + (i - 0.5f) * MapLayout.Cell * sx;
+                DrawRect(new Rect(gx, o.y - (R + 0.5f) * MapLayout.Cell * sy,
+                    1f, span * sy), line);
+
+                float gy = o.y - (i - 0.5f) * MapLayout.Cell * sy;
+                DrawRect(new Rect(o.x - (R + 0.5f) * MapLayout.Cell * sx,
+                    gy, span * sx, 1f), line);
+            }
+
+            // Ring border: amber so the editable area is unmistakable.
+            float x0 = o.x - (R + 0.5f) * MapLayout.Cell * sx;
+            float y0 = o.y - (R + 0.5f) * MapLayout.Cell * sy;
+            float wid = span * sx, hei = span * sy;
+            var edge = new Color(Accent.r, Accent.g, Accent.b, 0.55f);
+            DrawRect(new Rect(x0, y0, wid, 2f), edge);
+            DrawRect(new Rect(x0, y0 + hei - 2f, wid, 2f), edge);
+            DrawRect(new Rect(x0, y0, 2f, hei), edge);
+            DrawRect(new Rect(x0 + wid - 2f, y0, 2f, hei), edge);
+        }
+
+        private void DrawMapPieces(Vector2 o, float sx, float sy)
+        {
+            for (int i = 0; i < MapLayout.List.Count; i++)
+            {
+                var p = MapLayout.List[i];
+                MapLayout.Extent(p.Type, p.Rot, out float pw, out float pd, out _);
+                float wx = MapLayout.WorldX(p.X);
+                float wz = MapLayout.WorldZ(p.Z);
+                var r = new Rect(
+                    o.x + (wx - pw * 0.5f) * sx,
+                    o.y - (wz + pd * 0.5f) * sy,
+                    Mathf.Max(2f, pw * sx), Mathf.Max(2f, pd * sy));
+                var c = Rgb(MapLayout.ColorOf(p.Type));
+                DrawRect(r, new Color(c.r, c.g, c.b, 0.85f));
+                DrawRect(new Rect(r.x, r.y, r.width, 1.5f),
+                    new Color(0f, 0f, 0f, 0.45f));
+            }
+        }
+
+        private void DrawMapPointer(Vector2 o, float sx, float sy)
+        {
+            Vector2? ptr = PointerGui();
+            bool down = PaintDown();
+
+            if (!ptr.HasValue)
+            {
+                _mapPaintX = int.MinValue;
+                return;
+            }
+            var p = ptr.Value;
+            if (_mapTopBar.Contains(p) || _mapBottomBar.Contains(p))
+            {
+                _mapPaintX = int.MinValue;
+                return;
+            }
+
+            int cx, cz;
+            if (!CellAt(p, o, sx, sy, out cx, out cz))
+            {
+                _mapPaintX = int.MinValue;
+                return;
+            }
+
+            var r = CellRect(cx, cz, o, sx, sy);
+            bool blocked = !_mapFree[cx + MapLayout.Radius, cz + MapLayout.Radius];
+
+            DrawRect(r, blocked
+                ? new Color(0.95f, 0.25f, 0.20f, 0.26f)
+                : new Color(1f, 0.86f, 0.32f, 0.28f));
+            DrawRect(new Rect(r.x, r.y, r.width, 2f), Accent);
+            DrawRect(new Rect(r.x, r.yMax - 2f, r.width, 2f), Accent);
+            DrawRect(new Rect(r.x, r.y, 2f, r.height), Accent);
+            DrawRect(new Rect(r.xMax - 2f, r.y, 2f, r.height), Accent);
+
+            if (!down)
+            {
+                _mapPaintX = int.MinValue;
+                _mapPaintZ = int.MinValue;
+                return;
+            }
+            if (cx == _mapPaintX && cz == _mapPaintZ) return;
+
+            _mapPaintX = cx;
+            _mapPaintZ = cz;
+            ApplyCell(cx, cz, blocked);
+        }
+
+        private bool MapGesture(float sx, float sy, bool overUi)
+        {
+            // Two fingers pan; their distance apart also pinches. One finger
+            // is painting, which is why pan needs the second touch at all.
+            if (Input.touchCount >= 2)
+            {
+                var t0 = Input.GetTouch(0);
+                var t1 = Input.GetTouch(1);
+                Vector2 a = HudLayout.PxToGui(t0.position);
+                Vector2 b = HudLayout.PxToGui(t1.position);
+                Vector2 mid = (a + b) * 0.5f;
+                float dist = Vector2.Distance(a, b);
+
+                if (_mapPinchDist > 0.01f && dist > 0.01f)
+                {
+                    _gm.MapZoom = Mathf.Clamp(_gm.MapZoom * (dist / _mapPinchDist),
+                        1f, 4f);
+                    Vector2 d = mid - _mapPinchMid;
+                    _gm.MapPanX -= d.x / Mathf.Max(0.001f, sx);
+                    _gm.MapPanZ -= d.y / Mathf.Max(0.001f, sy);
+                }
+                _mapPinchDist = dist;
+                _mapPinchMid = mid;
+                _mapPaintX = int.MinValue;
+                return true;
+            }
+
+            _mapPinchDist = 0f;
+            _mapPinchMid = Vector2.zero;
+
+            // Desktop: wheel zooms, right/middle drag pans - the same view
+            // the phone gets from pinch + two-finger drag, so a Windows build
+            // can be laid out by mouse.
+            if (!overUi)
+            {
+                float wheel = Input.mouseScrollDelta.y;
+                if (Mathf.Abs(wheel) > 0.01f)
+                    _gm.MapZoom = Mathf.Clamp(
+                        _gm.MapZoom * (1f + wheel * 0.15f), 1f, 4f);
+            }
+
+            if (Input.GetMouseButton(1) || Input.GetMouseButton(2))
+            {
+                Vector2 p = HudLayout.PxToGui(Input.mousePosition);
+                if (_mapPanning)
+                {
+                    Vector2 d = p - _mapPanLast;
+                    _gm.MapPanX -= d.x / Mathf.Max(0.001f, sx);
+                    _gm.MapPanZ -= d.y / Mathf.Max(0.001f, sy);
+                }
+                _mapPanLast = p;
+                _mapPanning = true;
+                _mapPaintX = int.MinValue;
+                return true;
+            }
+
+            _mapPanning = false;
+            return false;
+        }
+
+        private void ApplyCell(int cx, int cz, bool blocked)
+        {
+            if (_mapTool >= MapLayout.Palette)
+            {
+                if (MapLayout.Erase(cx, cz) == 0) return;
+            }
+            else
+            {
+                if (blocked)
+                {
+                    Flash("THAT CELL IS ALREADY BUILT ON");
+                    return;
+                }
+                MapLayout.Add(_mapTool, cx, cz, _mapRot);
+            }
+            _mapDirty = true;
+            Sfx.Play("click", 0.5f);
+        }
+
+        /// <summary>Cells the arena already occupies, computed once per map.
+        /// They are refused rather than overwritten so hand-placed cover can
+        /// never end up buried inside a building.</summary>
+        private void EnsureMapFree()
+        {
+            int id = (int)_gm.MapSel;
+            if (_mapFree != null && _mapFreeFor == id) return;
+
+            int n = MapLayout.Radius * 2 + 1;
+            _mapFree = new bool[n, n];
+            for (int z = -MapLayout.Radius; z <= MapLayout.Radius; z++)
+            for (int x = -MapLayout.Radius; x <= MapLayout.Radius; x++)
+                _mapFree[x + MapLayout.Radius, z + MapLayout.Radius] =
+                    !WorldBuilder.CellBlocked(x, z);
+            _mapFreeFor = id;
+        }
+
+        private void Flash(string text)
+        {
+            _mapMsg = text;
+            _mapMsgUntil = Time.time + 1.8f;
+        }
+
+        private bool PaintDown()
+        {
+            if (Input.touchCount > 0)
+            {
+                var t = Input.GetTouch(0);
+                return t.phase == TouchPhase.Began
+                    || t.phase == TouchPhase.Moved
+                    || t.phase == TouchPhase.Stationary;
+            }
+            return Input.GetMouseButton(0);
+        }
+
+        private static Vector2? PointerGui()
+        {
+            if (Input.touchCount > 0) return HudLayout.PxToGui(Input.GetTouch(0).position);
+            if (Input.mousePresent) return HudLayout.PxToGui(Input.mousePosition);
+            return null;
+        }
+
+        private static bool CellAt(Vector2 p, Vector2 o, float sx, float sy,
+            out int cx, out int cz)
+        {
+            cx = cz = 0;
+            if (sx <= 0.001f || sy <= 0.001f) return false;
+
+            float wx = (p.x - o.x) / sx;
+            float wz = -(p.y - o.y) / sy;
+            int x = Mathf.RoundToInt(wx / MapLayout.Cell);
+            int z = Mathf.RoundToInt(wz / MapLayout.Cell);
+            if (x < -MapLayout.Radius || x > MapLayout.Radius) return false;
+            if (z < -MapLayout.Radius || z > MapLayout.Radius) return false;
+
+            cx = x;
+            cz = z;
+            return true;
+        }
+
+        private static Rect CellRect(int cx, int cz, Vector2 o, float sx, float sy)
+        {
+            float cell = MapLayout.Cell;
+            return new Rect(
+                o.x + (cx - 0.5f) * cell * sx,
+                o.y - (cz + 0.5f) * cell * sy,
+                cell * sx, cell * sy);
+        }
+
+        private static Color Rgb(int rgb) => new Color(
+            ((rgb >> 16) & 0xFF) / 255f,
+            ((rgb >> 8) & 0xFF) / 255f,
+            (rgb & 0xFF) / 255f);
 
         /* ================= settings ================= */
 

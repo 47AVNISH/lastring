@@ -1,0 +1,199 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+
+namespace LastRing.Core
+{
+    /// <summary>Player-authored arena dressing for the in-game map maker.
+    ///
+    /// Pieces sit on a <see cref="Cell"/>-metre grid in cell coordinates, so a
+    /// whole arena is a few hundred bytes of text: small enough to travel in
+    /// the join handshake (clients rebuild the identical layout) and cheap to
+    /// keep in <see cref="PlayerPrefs"/>-style storage. The layout is applied
+    /// *after* the procedural map has been built, so it can never move a
+    /// building, tree, crate or loot spawn - it only adds cover.</summary>
+    public static class MapLayout
+    {
+        /// <summary>Metres per cell. Fine enough for cover, coarse enough that
+        /// a thumb on a phone can hit the cell it means.</summary>
+        public const int Cell = 2;
+
+        /// <summary>Cells from the centre. Keeps hand-placed walls inside the
+        /// arena and away from the outfield.</summary>
+        public const int Radius = 28;
+
+        /// <summary>Palette size. Indices are stable: they are serialised.</summary>
+        public const int Palette = 6;
+
+        public struct Piece
+        {
+            public byte Type;
+            public sbyte X;
+            public sbyte Z;
+            public byte Rot;    // quarter turns, 0..3
+        }
+
+        public static readonly List<Piece> List = new List<Piece>();
+
+        /// <summary>Whether the saved layout is used when a match starts.
+        /// Host-controlled; travels to clients as "no layout" when off.</summary>
+        public static bool Enabled = true;
+
+        public static string Name(int type)
+        {
+            switch (type)
+            {
+                case 0: return "WALL";
+                case 1: return "CRATE";
+                case 2: return "CONTAINER";
+                case 3: return "LOW WALL";
+                case 4: return "TOWER";
+                default: return "BARRIER";
+            }
+        }
+
+        /// <summary>Palette colour per piece type, as 0xRRGGBB. Kept in Core so
+        /// the editor swatch, the placed mesh and the minimap all agree.</summary>
+        public static int ColorOf(int type)
+        {
+            switch (type)
+            {
+                case 0: return 0x9AA0A6;   // concrete wall
+                case 1: return 0xA9814B;   // timber crate
+                case 2: return 0x3E6B7A;   // shipping container
+                case 3: return 0xB0A48A;   // sandbag low wall
+                case 4: return 0x7C838B;   // scaffold tower
+                default: return 0xC0662A;  // plastic barrier
+            }
+        }
+
+        /// <summary>Solid extent of a piece in metres, already rotated. The
+        /// gameplay AABB and the visual mesh both come from this, so a wall
+        /// can never be wider than the thing bullets stop on.</summary>
+        public static void Extent(int type, int rot,
+            out float w, out float d, out float h)
+        {
+            float bw, bd, bh;
+            switch (type)
+            {
+                case 0: bw = 2.00f; bd = 0.42f; bh = 2.60f; break;  // WALL
+                case 1: bw = 1.62f; bd = 1.62f; bh = 1.62f; break;  // CRATE
+                case 2: bw = 2.00f; bd = 1.90f; bh = 2.60f; break;  // CONTAINER
+                case 3: bw = 2.00f; bd = 0.46f; bh = 1.15f; break;  // LOW WALL
+                case 4: bw = 1.70f; bd = 1.70f; bh = 3.40f; break;  // TOWER
+                default: bw = 2.00f; bd = 0.72f; bh = 1.40f; break; // BARRIER
+            }
+
+            if ((rot & 1) != 0) { w = bd; d = bw; }
+            else { w = bw; d = bd; }
+            h = bh;
+        }
+
+        /// <summary>Whether a piece's rotated footprint stays inside the
+        /// editable ring. Rotated walls are thin, so a cell is always legal;
+        /// this exists for callers placing at arbitrary offsets.</summary>
+        public static bool Inside(float worldX, float worldZ)
+        {
+            float limit = Radius * (float)Cell;
+            return worldX >= -limit && worldX <= limit
+                && worldZ >= -limit && worldZ <= limit;
+        }
+
+        public static int Count => List.Count;
+
+        public static int CountType(int type)
+        {
+            int n = 0;
+            for (int i = 0; i < List.Count; i++)
+                if (List[i].Type == type) n++;
+            return n;
+        }
+
+        /// <summary>Place (or replace) the piece occupying a cell.</summary>
+        public static void Add(int type, int x, int z, int rot)
+        {
+            if (x < -Radius || x > Radius || z < -Radius || z > Radius) return;
+            if (type < 0 || type >= Palette) return;
+
+            Erase(x, z);
+            List.Add(new Piece
+            {
+                Type = (byte)type,
+                X = (sbyte)x,
+                Z = (sbyte)z,
+                Rot = (byte)(((rot % 4) + 4) % 4),
+            });
+        }
+
+        /// <summary>Remove whatever occupies a cell. Returns the removed count
+        /// so the editor can report "nothing there".</summary>
+        public static int Erase(int x, int z)
+        {
+            int removed = 0;
+            for (int i = List.Count - 1; i >= 0; i--)
+            {
+                if (List[i].X == x && List[i].Z == z)
+                {
+                    List.RemoveAt(i);
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        public static void Clear() => List.Clear();
+
+        /// <summary>Serialise to "v1;t,x,z,r;t,x,z,r". Empty string = no layout.</summary>
+        public static string Encode()
+        {
+            if (List.Count == 0) return "";
+            var sb = new StringBuilder("v1");
+            for (int i = 0; i < List.Count; i++)
+            {
+                var p = List[i];
+                sb.Append(';')
+                  .Append(p.Type.ToString(CultureInfo.InvariantCulture)).Append(',')
+                  .Append(p.X.ToString(CultureInfo.InvariantCulture)).Append(',')
+                  .Append(p.Z.ToString(CultureInfo.InvariantCulture)).Append(',')
+                  .Append(p.Rot.ToString(CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Parse a layout produced by <see cref="Encode"/>. Tolerance
+        /// is deliberate: a malformed or truncated payload yields a smaller
+        /// layout rather than an exception in the middle of a join.</summary>
+        public static void Decode(string s)
+        {
+            List.Clear();
+            if (string.IsNullOrEmpty(s)) return;
+
+            var parts = s.Split(';');
+            if (parts.Length == 0 || parts[0] != "v1") return;
+
+            for (int i = 1; i < parts.Length; i++)
+            {
+                var f = parts[i].Split(',');
+                if (f.Length != 4) continue;
+                if (!byte.TryParse(f[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte type)) continue;
+                if (!sbyte.TryParse(f[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out sbyte x)) continue;
+                if (!sbyte.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out sbyte z)) continue;
+                if (!byte.TryParse(f[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out byte rot)) continue;
+                if (type >= Palette) continue;
+                if (x < -Radius || x > Radius || z < -Radius || z > Radius) continue;
+
+                List.Add(new Piece { Type = type, X = x, Z = z, Rot = (byte)(rot & 3) });
+            }
+        }
+
+        /// <summary>World-space centre of a cell (the map is centred on 0,0).</summary>
+        public static float WorldX(int cellX) => cellX * (float)Cell;
+
+        public static float WorldZ(int cellZ) => cellZ * (float)Cell;
+
+        /// <summary>Nearest cell for a world position.</summary>
+        public static int CellOf(float world) =>
+            (int)Math.Round(world / Cell, MidpointRounding.AwayFromZero);
+    }
+}

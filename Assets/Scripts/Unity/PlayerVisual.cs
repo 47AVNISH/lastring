@@ -636,6 +636,35 @@ namespace LastRing.Unity
                 return;
             }
 
+            // Ahead of the buffer: a snapshot is late or a packet was lost.
+            // Extrapolate briefly along the last known velocity instead of
+            // freezing - the freeze is exactly what reads as a hitch on a
+            // 120 Hz screen, where a 33 ms stall is four dropped frames.
+            if (renderTime > _snaps[_snaps.Count - 1].Time)
+            {
+                var last = _snaps[_snaps.Count - 1];
+                float age = renderTime - last.Time;
+                if (_snaps.Count >= 2 && age < 0.5f)
+                {
+                    var prev = _snaps[_snaps.Count - 2];
+                    float span = last.Time - prev.Time;
+                    if (span > 0.0005f && age <= 1.5f * span)
+                    {
+                        float k = 1f + age / span;
+                        transform.position = Vector3.Lerp(
+                            new Vector3(prev.X, prev.Y, prev.Z),
+                            new Vector3(last.X, last.Y, last.Z), k);
+                        transform.rotation = Quaternion.Euler(0f,
+                            Mathf.LerpAngle(prev.Yaw, last.Yaw, k), 0f);
+                        GunPivot.localRotation = Quaternion.Euler(
+                            Mathf.Lerp(prev.Pitch, last.Pitch, k), 0f, 0f);
+                        return;
+                    }
+                }
+                Apply(last);
+                return;
+            }
+
             for (int i = _snaps.Count - 1; i >= 0; i--)
             {
                 if (_snaps[i].Time <= renderTime)
@@ -643,6 +672,12 @@ namespace LastRing.Unity
                     if (i + 1 >= _snaps.Count) { Apply(_snaps[i]); return; }
                     var a = _snaps[i];
                     var b = _snaps[i + 1];
+
+                    // A teleport (respawn, vehicle, revive warp) must not be
+                    // slid across the map over one sample.
+                    if ((new Vector3(b.X, b.Y, b.Z) - new Vector3(a.X, a.Y, a.Z))
+                        .sqrMagnitude > 100f) { Apply(b); return; }
+
                     float span = b.Time - a.Time;
                     float t = span > 0.0001f ? Mathf.Clamp01((renderTime - a.Time) / span) : 1f;
                     float yaw = Mathf.LerpAngle(a.Yaw, b.Yaw, t);

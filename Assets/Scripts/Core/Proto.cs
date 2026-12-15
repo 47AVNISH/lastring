@@ -161,7 +161,7 @@ namespace LastRing.Core
         /* ---------------- Welcome ---------------- */
 
         public static byte[] Welcome(int myId, Team team, uint seed, GameState state,
-            MatchMode mode, byte mapId,
+            MatchMode mode, byte mapId, string layout,
             IEnumerable<(int id, string name, Team team, bool ready)> players)
         {
             var w = new ByteWriter();
@@ -171,6 +171,7 @@ namespace LastRing.Core
             w.U8((byte)state);
             w.U8((byte)mode);
             w.U8(mapId);
+            w.Str(layout ?? "");
             w.U8((byte)Rules.TeamSize);
             int n = 0;
             foreach (var _ in players) n++;
@@ -186,7 +187,8 @@ namespace LastRing.Core
         }
 
         public static void ReadWelcome(byte[] p, out int myId, out Team team, out uint seed,
-            out GameState state, out MatchMode mode, out byte mapId, out int teamSize,
+            out GameState state, out MatchMode mode, out byte mapId, out string layout,
+            out int teamSize,
             out List<(int id, string name, Team team, bool ready)> players)
         {
             var r = new ByteReader(p);
@@ -196,6 +198,7 @@ namespace LastRing.Core
             state = (GameState)r.U8();
             mode = (MatchMode)r.U8();
             mapId = r.U8();
+            layout = r.Str();
             teamSize = r.U8();
             int n = r.U8();
             players = new List<(int, string, Team, bool)>(n);
