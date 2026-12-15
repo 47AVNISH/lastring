@@ -70,6 +70,10 @@ namespace LastRing.Tests
             Run("Classes: abilities, cooldowns, effects", TestClasses);
             Run("Weapons: new classes, roll table, tradeoffs", TestWeaponVariety);
 
+            Run("Bots: engage and damage the enemy", TestBotsEngage);
+            Run("Bots: cannot shoot through a wall", TestBotsLos);
+            Run("Bots: 4v4 skirmish produces kills", TestBotsSkirmish);
+
             Console.WriteLine();
             Console.WriteLine(_failed == 0
                 ? $"ALL {_passed} TESTS PASSED"
@@ -2268,7 +2272,103 @@ namespace LastRing.Tests
             AssertEq(GameState.Lobby, m.State, "lobby after match");
         }
 
+        private static void TestBotsSkirmish()
+        {
+            var m = NewMatch(4, 4, 4242);
+            m.Mode = MatchMode.Tdm;
+            StartPlaying(m);
+            // A chunky centre obstacle: bots must route around it, not just
+            // slide into it (the Ridge outcrop in miniature).
+            m.Solids.Add(new MatchSim.Solid
+            {
+                MinX = -12f, MaxX = 12f, MinZ = -12f, MaxZ = 12f, Top = 4f,
+            });
+            foreach (var p in m.Players) { p.SpawnProtect = 0f; p.ArmorLevel = 0; p.ArmorHp = 0f; }
+
+            var brains = new List<BotBrain>();
+            uint s = 900;
+            foreach (var p in m.Players) brains.Add(new BotBrain(m, p, s++, 0.55f));
+
+            int shots = 0;
+            for (int i = 0; i < 3000; i++) // 60 s
+            {
+                foreach (var b in brains)
+                    if (b.Tick(0.02f, out _)) shots++;
+                m.Tick(0.02f);
+            }
+
+            int kills = m.Players.Sum(p => p.Kills);
+            Console.WriteLine($"    ��' bot skirmish: shots={shots}, kills={kills}, " +
+                              $"state={m.State}, time={m.MatchTime:F0}s");
+            Assert(shots > 50, $"bots fired ({shots})");
+            Assert(kills > 0, $"bots killed each other ({kills})");
+        }
+
         /* ---------------- helpers ---------------- */
+
+        private static void TestBotsEngage()
+        {
+            var m = NewMatch(1, 1);
+            StartPlaying(m);
+            var bot = m.Players[0];
+            var foe = m.Players[1];
+            foreach (var p in m.Players)
+            {
+                p.SpawnProtect = 0f;
+                p.ArmorLevel = 0;
+                p.ArmorHp = 0f;
+            }
+            bot.X = -2f; bot.Z = 0f; bot.Yaw = 90f;
+            foe.X = 2f; foe.Z = 0f;
+
+            var brain = new BotBrain(m, bot, 77, 0.9f);
+            int shots = 0;
+            for (int i = 0; i < 1500; i++)
+            {
+                if (brain.Tick(0.02f, out _)) shots++;
+                m.Tick(0.02f);
+                if (!foe.Alive || foe.Hp < Rules.PlayerMaxHp) break;
+            }
+
+            Assert(shots > 0, "bot fired");
+            Assert(!foe.Alive || foe.Hp < Rules.PlayerMaxHp,
+                $"bot damaged its target (hp={foe.Hp})");
+            Assert(Math.Abs(bot.X) <= Rules.MapHalfSize + 1f
+                && Math.Abs(bot.Z) <= Rules.MapHalfSize + 1f,
+                $"bot stayed in the arena ({bot.X:F1},{bot.Z:F1})");
+        }
+
+        private static void TestBotsLos()
+        {
+            var m = NewMatch(1, 1);
+            StartPlaying(m);
+            var bot = m.Players[0];
+            var foe = m.Players[1];
+            foreach (var p in m.Players)
+            {
+                p.SpawnProtect = 0f;
+                p.ArmorLevel = 0;
+                p.ArmorHp = 0f;
+            }
+            bot.X = 0f; bot.Z = -4f;
+            foe.X = 0f; foe.Z = 4f;
+            // Wall across the whole arena with a tall top: no line of sight.
+            m.Solids.Add(new MatchSim.Solid
+            {
+                MinX = -70f, MaxX = 70f,
+                MinZ = -1f, MaxZ = 1f,
+                Top = 4f,
+            });
+
+            var brain = new BotBrain(m, bot, 123, 1f);
+            for (int i = 0; i < 500; i++)
+            {
+                brain.Tick(0.02f, out _);
+                m.Tick(0.02f);
+            }
+
+            AssertEq(Rules.PlayerMaxHp, foe.Hp, "wall blocks every bot shot");
+        }
 
         private static (Msg type, byte[] payload) OneMessage(byte[] framed)
         {

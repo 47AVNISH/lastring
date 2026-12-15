@@ -34,6 +34,9 @@ namespace LastRing.Unity
         public float MatchTime;
         public bool Solo;
 
+        /// <summary>Solo-practice bots. Null outside a solo match.</summary>
+        public BotDirector Bots;
+
         /// <summary>Lobby selection: ruleset and arena the host will start.
         /// Persisted so a playtest keeps the last choice.</summary>
         public MatchMode ModeSel = MatchMode.Royale;
@@ -732,6 +735,8 @@ namespace LastRing.Unity
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
                     $"map={(int)WorldBuilder.Current} " +
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} " +
+                    $"bs={(Bots != null ? Bots.Shots : 0)} " +
+                    $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
                     TapDiag() +
                     $"x={t.x:F1} z={t.z:F1} {Mode} {State}");
                 _diagW.Flush();
@@ -903,11 +908,13 @@ namespace LastRing.Unity
             HostIp = Discovery.LocalIPv4();
             HostPlayerCount = 1;
 
+            if (solo) SpawnSoloBots();
+
             if (solo)
             {
-                // Practice mode: no lobby, no discovery beacon — straight to
-                // the countdown. The match never ends (win checks need both
-                // teams), so leave via the pause menu.
+                // Practice mode: no lobby, no discovery beacon - straight to
+                // the countdown. Bots fill both teams, so the match plays out
+                // and can actually end; PLAY AGAIN restarts it.
                 Sim.StartCountdown();
                 State = GameState.Countdown;
                 StateTimer = Sim.StateTimer;
@@ -917,6 +924,40 @@ namespace LastRing.Unity
                 Discovery.StartBeacon(PlayerName, () => HostPlayerCount);
             }
             Sfx.Play("click");
+        }
+
+        /// <summary>Solo practice fills both sides with host-driven bots:
+        /// three teammates and four opponents. Hosted LAN matches never spawn
+        /// bots - this runs only from <see cref="HostGame"/>'s solo flag.</summary>
+        private void SpawnSoloBots()
+        {
+            Bots = new BotDirector();
+            Bots.OnShot = (p, s) =>
+            {
+                // Clients need the tracer/gunshot event; the host plays its
+                // own FX directly because it never receives its broadcasts.
+                Server.Broadcast(Proto.EvFired(p.Id, s.Ox, s.Oy, s.Oz,
+                    s.Dx, s.Dy, s.Dz, s.HitId));
+                OnRemoteFired(p.Id, s.Ox, s.Oy, s.Oz, s.Dx, s.Dy, s.Dz, s.HitId);
+            };
+
+            Team foe = MyTeam == Team.Alpha ? Team.Bravo : Team.Alpha;
+            string a = MyTeam == Team.Alpha ? "A" : "B";
+            string b = MyTeam == Team.Alpha ? "B" : "A";
+            for (int i = 0; i < Rules.TeamSize - 1; i++)
+                AddSoloBot($"BOT {a}{i + 1}", MyTeam, 0.40f);
+            for (int i = 0; i < Rules.TeamSize; i++)
+                AddSoloBot($"BOT {b}{i + 1}", foe, 0.46f);
+        }
+
+        private void AddSoloBot(string name, Team team, float skill)
+        {
+            var ps = Server.AddBot(name, team);
+            PlaceInLobby(ps.Id, out float x, out float z, out float yaw);
+            ps.X = x; ps.Z = z; ps.Yaw = yaw;
+            CreateRemote(ps.Id, ps.Name, team);
+            uint seed = _seed ^ (uint)(ps.Id * 0x9E3779B1);
+            Bots.Add(Sim, ps, seed, skill);
         }
 
         /// <summary>Menu-only map switch: rebuild the arena so the lobbyless
@@ -963,6 +1004,7 @@ namespace LastRing.Unity
         {
             Server?.Stop(); Server = null;
             Net?.Close(); Net = null;
+            Bots = null;
             Discovery.StopBeacon();
 
             foreach (var v in Remotes.Values) if (v != null) Destroy(v.gameObject);
@@ -1050,6 +1092,7 @@ namespace LastRing.Unity
             while (_simAcc >= SimStep && steps < 5)
             {
                 Sim.Tick(SimStep);
+                Bots?.Tick(SimStep);
                 _simClock += SimStep;
                 QueueRemoteSnaps();
                 _simAcc -= SimStep;
@@ -1958,6 +2001,15 @@ namespace LastRing.Unity
                     // Fresh seed for the next round.
                     _seed = (uint)Environment.TickCount ^ (uint)Time.frameCount * 2654435761u;
                     Sim.Seed = _seed;
+
+                    // Solo practice has no lobby to return to. PLAY AGAIN is
+                    // consumed right after this call; if it was not pressed,
+                    // leave the match and go back to the menu.
+                    if (Solo && !PlayAgainQueued)
+                    {
+                        BackToMenu();
+                        return;
+                    }
                 }
                 else if (State == GameState.Playing)
                 {

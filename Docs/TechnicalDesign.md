@@ -481,6 +481,33 @@ Combat HUD pieces: top bar (scores/timer/mode line), compass, Domination flag ch
 | `Icons.cs` | Procedural icon textures for the HUD |
 | `HudConfig.cs` | HUD customiser layout persistence |
 | `Settings.cs` | PlayerPrefs-backed options + `Apply()` |
+| `BotBrain.cs` (Core) | Solo-practice opponent: target selection, LOS, wall-sliding movement, burst fire |
+| `BotDirector.cs` | Host-side bot roster; forwards bot shots to the tracer/broadcast path |
+
+### 6.9 Solo bots
+
+Bots are **not** a second simulation. A bot is an ordinary
+`PlayerState` driven by `BotBrain` on the host, and it uses the same
+`ConsumeShot` / `ApplyHit` calls a client's `Fire` message ends in. That keeps
+one authority, one snapshot format and one set of rules.
+
+- **Spawn:** `GameManager.HostGame(solo: true)` adds three bots to the player's
+  team and four to the other through `HostServer.AddBot`, then starts the
+  countdown. Hosted LAN matches never call this path.
+- **Perception:** every 0.2 s a brain picks the nearest visible enemy
+  (`HasLineOfSight` samples the segment against `Solid`, respecting wall
+  height, so low cover can be shot over). It prefers standing threats over
+  downed ones.
+- **Movement:** advance / strafe / back off, plus a whisker fan that rotates
+  the heading when the direct path is blocked, and body separation so bots do
+  not stack into one point. No pathfinding graph is needed on maps this open.
+- **Fire:** burst-fire (4-9 rounds) with a reaction delay armed only when a
+  new target is acquired (re-arming it every sense cycle would keep bots from
+  ever pulling the trigger), range-scaled accuracy and a tighter aim gate at
+  knife range.
+- **Limits:** no looting, no vehicles, no revives, no grenades. Bots use the
+  starting rifle (or the Gun Game ladder) and will not complete a BR inventory
+  loop. That is deliberate for v1; the sim APIs are there to grow them.
 
 ---
 

@@ -101,6 +101,12 @@ full-magazine loadout. The simulation still runs at a fixed 50 Hz; remote
 players are rendered on an interpolated clock (120 Hz browsers included), so
 a 50 Hz host looks smooth on a 120 Hz phone without raising network cost.
 
+**SOLO practice** fills both sides with host-driven bots (three teammates and
+four opponents) so any ruleset can be played alone. Bots move with wall
+sliding, hold line of sight, strafe and burst-fire through the same sim APIs a
+client uses; they appear in snapshots, the scoreboard and the kill feed. Bots
+exist **only** in solo - a hosted LAN match is always humans only.
+
 ## Game rules
 
 * 4v4, first team wiped out loses; if time or the zone runs out, the team with
@@ -184,7 +190,7 @@ cd tests
 dotnet run
 ```
 
-51 tests cover the RNG, the wire protocol (including stream reassembly),
+54 tests cover the RNG, the wire protocol (including stream reassembly),
 the shrinking zone, damage/respawn/pickup rules, the loot system (rarity,
 attachments, armor/helmet damage rules, grenades, medkit channels, weapon
 slots), DBNO knockdowns/revives (bleed-out credit, channel cancels, downed

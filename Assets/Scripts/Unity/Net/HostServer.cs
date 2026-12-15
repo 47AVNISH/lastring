@@ -140,6 +140,21 @@ namespace LastRing.Unity.Net
             return ps;
         }
 
+        /// <summary>Solo practice only: add a host-driven bot to a side. Bots
+        /// are ordinary <see cref="PlayerState"/>s, so snapshots, the
+        /// scoreboard and the kill feed treat them exactly like a client.</summary>
+        public PlayerState AddBot(string name, Team team)
+        {
+            var ps = new PlayerState
+            {
+                Id = _nextId++,
+                Name = name,
+                Team = team,
+            };
+            Sim.Players.Add(ps);
+            return ps;
+        }
+
         public void Stop()
         {
             _running = false;
