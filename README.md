@@ -74,9 +74,10 @@ Landscape orientation is preconfigured. Everything (arena, weapons, sounds,
 UI) is generated at runtime — the build has no asset bundles to ship.
 The art is a hybrid: procedural weapons, buildings and street furniture, plus
 **CC0** imported sets loaded by `ModelLibrary.cs` and normalised at runtime:
-Kenney trees/rocks/cars, KayKit **Adventurers** bodies (Knight for Alpha,
-Rogue/Ranger for Bravo, with legacy idle/walk/run clips) and KayKit **City
-Builder** props (dumpsters, bushes, crates). Every imported model is cosmetic
+Kenney trees/rocks/cars and KayKit **City Builder** props (dumpsters, bushes,
+crates, streetlights, benches, hydrants, bins, rooftop water towers). Soldiers
+are procedural, built from primitives in `PlayerVisual.cs`. Every imported
+model is cosmetic
 and falls back to its procedural stand-in if the file is missing, so collision
 and the seeded map stay identical. Guns keep their rarity accents and muzzle
 flashes; buildings keep their window frames, awnings, balconies, parapets and

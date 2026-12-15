@@ -761,8 +761,7 @@ namespace LastRing.Unity
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
                     $"map={(int)WorldBuilder.Current} " +
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
-                    $"cm={PlayerVisual.CharModels} ce={PlayerVisual.CharError} " +
-                    $"ch={ModelLibrary.CharacterClips().Length} " +
+                    $"dp={WorldBuilder.Dressing} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
                     TapDiag() +
@@ -2427,9 +2426,7 @@ namespace LastRing.Unity
                 if (Local.Visual != null && Local.Visual.GunPivot != null)
                 {
                     var gp = Local.Visual.GunPivot;
-                    bool imp = Local.Visual.ImportedBody;
-                    Vector3 hold = Vector3.Lerp(imp ? CharacterGunHip : GunPivotHip,
-                        imp ? CharacterGunAim : GunPivotAim, _aimPose);
+                    Vector3 hold = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
                     hold = Vector3.Lerp(hold, GunPivotSprint, _sprintPose);
                     hold = Vector3.Lerp(hold, GunPivotReload, _reloadPose);
                     // Weapon recoil: a short shove back/up that decays. The
@@ -2681,11 +2678,6 @@ namespace LastRing.Unity
         private static readonly Vector3 GunPivotAim = new Vector3(0.40f, 1.50f, 0.30f);
         private static readonly Vector3 GunPivotSprint = new Vector3(0.54f, 1.16f, 0.06f);
         private static readonly Vector3 GunPivotReload = new Vector3(0.50f, 1.22f, 0.14f);
-
-        // KayKit bodies are wider and have a cape; the weapon has to sit
-        // further out/forward to stay visible from the shoulder camera.
-        private static readonly Vector3 CharacterGunHip = new Vector3(0.60f, 1.06f, 0.32f);
-        private static readonly Vector3 CharacterGunAim = new Vector3(0.46f, 1.46f, 0.34f);
         private float _sprintPose;             // smoothed lowered-weapon blend
         private float _reloadPose;             // smoothed reload-tilt blend
         private float _stepAcc;                // footstep cadence accumulator

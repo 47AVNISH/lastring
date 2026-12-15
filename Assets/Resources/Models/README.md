@@ -14,8 +14,15 @@ small on purpose: every file here ships inside the APK.
 | `rock_*.fbx` | `WorldBuilder` rock line | |
 | `car_sedan.fbx`, `car_suv.fbx`, `car_van.fbx` | `VehicleVisual.Build` | |
 | `Textures/colormap.png` | car kit atlas | Required by the car materials |
+| `KayKit/City/dumpster.fbx`, `bush.fbx`, `box_A.fbx`, `box_B.fbx` | `WorldBuilder` street furniture | |
+| `KayKit/City/streetlight.fbx` | `WorldBuilder` lamp posts | Same 5.5 m collision box as the procedural pole |
+| `KayKit/City/bench.fbx`, `firehydrant.fbx`, `trash_A.fbx` | `WorldBuilder` dressing pass | Own `Prng`, own footprint |
+| `KayKit/City/watertower.fbx` | `WorldBuilder` rooftops | Visual only |
+| `KayKit/City/citybits_texture.png` | city bits atlas | Shared by every KayKit prop |
+| `KayKit/City/building_A..F.fbx` | not wired yet | Modular 2 m city pieces, kept for the block assembler |
 
-Source: [Kenney](https://kenney.nl) Nature Kit and Car Kit, **CC0 1.0**.
+Sources: [Kenney](https://kenney.nl) Nature Kit and Car Kit, and
+[KayKit](https://kaylousberg.com) City Builder Bits, all **CC0 1.0**.
 See `Docs/CREDITS.md`.
 
 ## Rules

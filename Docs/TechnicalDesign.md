@@ -547,29 +547,29 @@ optional — `ModelLibrary` returns null and the procedural stand-in remains.
 **Imported CC0 (`Assets/Resources/Models/`)**
 - Kenney: trees (`tree_oak`, `tree_default`, `tree_pineTallA`, `tree_palmTall`),
   rocks, cars (`car_sedan`, `car_suv`, `car_van`).
-- KayKit Adventurers: `Knight` (Alpha), `Rogue`/`Ranger` (Bravo), driven by
-  the `Rig_Medium_*` legacy clips (`Idle_A`, `Walking_A`, `Running_A`).
-- KayKit City Builder: `dumpster`, `bush`, `box_A`, `box_B` as street props.
+- KayKit City Builder: `dumpster`, `bush`, `box_A`, `box_B`, `streetlight`,
+  `bench`, `firehydrant`, `trash_A`, `watertower` as street and roof dressing.
 
 Trees and rocks are swapped **after** the procedural version is built: the
 old renderer is disabled while its collider and `Solid` footprint stay put.
 That keeps the seed stream and the sim layout byte-identical. Cars replace the
 box hull inside `VehicleVisual`; the sim treats every vehicle as the same
-radius, so this is cosmetic too. Credits: `Docs/CREDITS.md`.
+radius, so this is cosmetic too.
 
-**KayKit bodies** replace the primitive soldier mesh inside `PlayerVisual`
-after the procedural body is built. The animation FBX files are imported as
-**Legacy** (see `Assets/Editor/KayKitSetup.cs`), so the clips are added to a
-plain `Animation` component at runtime — no AnimatorController asset, no
-avatar retargeting. The primitive renderers are hidden while `GunPivot` (and
-therefore the weapon and FPP viewmodel) stays exactly where it was; the weapon
-sits in a hand-height hold next to the imported body. Clip selection is speed
-driven: idle under 0.35 m/s, walk under 4 m/s, run above. A missing pack
-leaves the procedural soldier visible.
+Street dressing follows the same rule. A lamp post keeps its 5.5 m collision
+box and swaps only the pole/arm/head meshes for the KayKit streetlight. Props
+with no procedural stand-in (bench, hydrant, bin, water tower) are spawned by a
+**second** `Prng` seeded from `seed ^ 0x51DEC0DE`, after every gameplay
+structure has been placed, so adding or removing dressing cannot shift a
+building, tree, crate or loot spawn. Credits: `Docs/CREDITS.md`.
 
-**Known v1 gap:** the gun is parented to `GunPivot`, not the hand bone, and
-there is no aim/shoot clip in the free animation set. Swapping the weapon onto
-`handslot.r` with an additive upper-body aim pose is the next pass.
+**Soldiers stay procedural.** A CC0 medieval character set was evaluated and
+dropped: the silhouette does not fit a modern military shooter, and the
+hand-supplied *Hermit's Blessing* outfit turned out to be a Ninja Ripper game
+rip with no skeleton or license. `PlayerVisual` therefore keeps building the
+operator from primitives (helmet with brim and visor, NVG stub, plate carrier,
+belt pouches, backpack and bedroll, boots, knee pads, gloves) with a
+procedural walk cycle, hit flash and the `GunPivot` weapon/FPP viewmodel.
 
 ### 7.3 Mobile budgets (targets)
 

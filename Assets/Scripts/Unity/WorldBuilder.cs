@@ -47,6 +47,10 @@ namespace LastRing.Unity
         private static Transform _root;
         private static MapId _built = (MapId)255;
 
+        /// <summary>How many CC0 dressing props the last build placed. Static
+        /// so the diag line can report it without a scene lookup.</summary>
+        public static int Dressing;
+
         // Per-map layout + palette. Counts are deliberately different so the
         // four arenas read as different places, not recolours of one street.
         private struct Style
@@ -144,6 +148,7 @@ namespace LastRing.Unity
             _root = new GameObject("World").transform;
             Obstacles.Clear();
             Solids.Clear();
+            Dressing = 0;
 
             var st = StyleFor(id);
             uint seed = MapSeed + (uint)id * 0x9E3779B1u;
@@ -360,19 +365,25 @@ namespace LastRing.Unity
                                 lz > o.yMin - 1f && lz < o.yMax + 1f) { inside = true; break; }
                         if (inside) continue;
 
-                        Make(PrimitiveType.Cylinder, "lamp_pole",
+                        var pole = Make(PrimitiveType.Cylinder, "lamp_pole",
                             new Vector3(lx, 2.75f, lz),
                             new Vector3(0.22f, 5.5f, 0.22f), lampCol, Quaternion.identity, 0.5f, 0.6f);
                         AddObstacle(lx, lz, 0.4f, 0.4f, 5.5f);
                         Vector3 armDir = onX ? new Vector3(0f, 0f, -side) : new Vector3(-side, 0f, 0f);
-                        Make(PrimitiveType.Cube, "lamp_arm",
+                        var arm = Make(PrimitiveType.Cube, "lamp_arm",
                             new Vector3(lx, 5.4f, lz) + armDir * 0.9f,
                             new Vector3(onX ? 0.16f : 1.9f, 0.16f, onX ? 1.9f : 0.16f),
                             lampCol, Quaternion.identity, 0.5f, 0.6f);
-                        MakeDecal(PrimitiveType.Cube, "lamp_head",
+                        var head = MakeDecal(PrimitiveType.Cube, "lamp_head",
                             new Vector3(lx, 5.28f, lz) + armDir * 1.75f,
                             new Vector3(0.7f, 0.22f, 0.7f), headCol, Quaternion.identity, 0.9f);
-                    }
+                        // KayKit streetlight (CC0), same 5.5 m post over the
+                        // same collision box; the arm is yawed to face the road
+                        // like the procedural one it replaces.
+                        if (ReplaceVisuals("KayKit/City/streetlight",
+                                new[] { pole, arm, head }, new Vector3(lx, 0f, lz),
+                                Mathf.Atan2(armDir.x, armDir.z) * Mathf.Rad2Deg, 5.5f))
+                            Dressing++;                    }
                 }
             }
 
@@ -466,6 +477,54 @@ namespace LastRing.Unity
                         new Vector3(px, 0f, pz), bb.yaw, 2.1f, byWidth: true);
                     AddObstacle(px, pz, 1.9f, 1.9f, 0.84f);
                 }
+            }
+
+            // Rooftop water towers and street micro-props from the CC0 KayKit
+            // City bits. These use their own Prng so the gameplay seed stream
+            // (and therefore every existing building, tree, crate and loot
+            // spawn) stays byte-identical; only the dressing differs.
+            var drng = new Prng(seed ^ 0x51DEC0DEu);
+
+            foreach (var bb in buildings)
+            {
+                if (bb.h < 7f || bb.w < 7f || bb.d < 7f) continue;
+                if (drng.NextDouble() > 0.6) continue;
+                var brot = Quaternion.Euler(0f, bb.yaw, 0f);
+                var local = new Vector3(
+                    (drng.NextDouble() < 0.5 ? -1f : 1f) * (bb.w * 0.5f - 2.4f), bb.h,
+                    (drng.NextDouble() < 0.5 ? -1f : 1f) * (bb.d * 0.5f - 2.4f));
+                Prop("KayKit/City/watertower", new Vector3(bb.x, 0f, bb.z) + brot * local,
+                    bb.yaw + drng.Range(-20f, 20f), 3.4f);
+            }
+
+            foreach (var bb in buildings)
+            {
+                var brot = Quaternion.Euler(0f, bb.yaw, 0f);
+                int kind = drng.Range(0, 3);
+                string key = kind == 0 ? "KayKit/City/bench"
+                           : kind == 1 ? "KayKit/City/firehydrant"
+                           : "KayKit/City/trash_A";
+                float fw = kind == 0 ? 1.9f : kind == 1 ? 0.5f : 0.7f;
+                float fh = kind == 0 ? 0.85f : kind == 1 ? 0.95f : 1.15f;
+                float target = kind == 0 ? 1.8f : kind == 1 ? 0.95f : 1.15f;
+
+                // Along the shopfront, clear of the awning and of the
+                // dumpster/planter strip tucked against the wall.
+                float sx = (drng.NextDouble() < 0.5 ? -1f : 1f) * (bb.w * 0.5f - 1.2f);
+                var off = brot * new Vector3(sx, 0f, bb.d * 0.5f + 2.6f);
+                float px = bb.x + off.x, pz = bb.z + off.z;
+                if (Mathf.Abs(px) > half - 4f || Mathf.Abs(pz) > half - 4f) continue;
+                if (Rules.NearDomPoint(px, pz, 2.2f)) continue;
+
+                bool clash = false;
+                foreach (var o in Obstacles)
+                    if (px > o.xMin - 0.3f && px < o.xMax + 0.3f &&
+                        pz > o.yMin - 0.3f && pz < o.yMax + 0.3f) { clash = true; break; }
+                if (clash) continue;
+
+                if (Prop(key, new Vector3(px, 0f, pz), bb.yaw, target,
+                        byWidth: kind == 0) == null) continue;
+                AddObstacle(px, pz, fw, fw, fh);
             }
 
             StaticBatchingUtility.Combine(_root.gameObject);
@@ -803,21 +862,34 @@ namespace LastRing.Unity
             SwapTreeVisual(first, species, x, z, bark, leaf);
         }
 
+        /// <summary>Spawn a cosmetic CC0 prop only when the model is present.
+        /// Used for dressing that has no procedural stand-in, so a build
+        /// without the pack simply has fewer street props.</summary>
+        private static GameObject Prop(string key, Vector3 pos, float yaw,
+            float target, bool byWidth = false)
+        {
+            if (!ModelLibrary.Has(key)) return null;
+            var go = ModelLibrary.Spawn(key, _root, pos, yaw, target,
+                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height);
+            if (go != null) Dressing++;
+            return go;
+        }
+
         /// <summary>Swap freshly built procedural prop visuals for a CC0
         /// KayKit model. Collision and the seeded layout are untouched: the
         /// procedural meshes stay as the fallback when the model is missing.</summary>
-        private static void ReplaceVisuals(string key, GameObject[] hide,
+        private static bool ReplaceVisuals(string key, GameObject[] hide,
             Vector3 pos, float yaw, float target, bool byWidth = false)
         {
-            if (!ModelLibrary.Has(key)) return;
+            if (!ModelLibrary.Has(key)) return false;
             for (int i = 0; i < hide.Length; i++)
             {
                 if (hide[i] == null) continue;
                 var r = hide[i].GetComponent<Renderer>();
                 if (r != null) r.enabled = false;
             }
-            ModelLibrary.Spawn(key, _root, pos, yaw, target,
-                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height);
+            return ModelLibrary.Spawn(key, _root, pos, yaw, target,
+                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height) != null;
         }
 
         /// <summary>Replace the just-built primitive tree with an imported

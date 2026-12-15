@@ -29,7 +29,7 @@ namespace LastRing.Unity
 
             // Three key styles: a bare Kenney name ("tree_oak"), a pack path
             // ("KayKit/City/dumpster"), or a full Resources path
-            // ("Models/KayKit/Characters/Knight").
+            // ("Models/KayKit/City/dumpster").
             var path = key.StartsWith("Models/") ? key
                      : key.IndexOf('/') >= 0 ? "Models/" + key
                      : Root + key;
@@ -112,37 +112,6 @@ namespace LastRing.Unity
 
         private static readonly Dictionary<(int, Color), Material> TintCache =
             new Dictionary<(int, Color), Material>();
-
-        /* ---------------- KayKit characters ---------------- */
-
-        private static AnimationClip[] _charClips;
-
-        /// <summary>Legacy locomotion/death clips from the KayKit animation
-        /// FBX files. Loaded once; a pack-less build simply gets an empty
-        /// array and the procedural soldier stays visible.</summary>
-        public static AnimationClip[] CharacterClips()
-        {
-            if (_charClips != null) return _charClips;
-
-            var list = new List<AnimationClip>();
-            foreach (var path in new[]
-            {
-                "Models/KayKit/Anims/Rig_Medium_General",
-                "Models/KayKit/Anims/Rig_Medium_MovementBasic",
-            })
-            {
-                var clips = Resources.LoadAll<AnimationClip>(path);
-                for (int i = 0; i < clips.Length; i++)
-                {
-                    var c = clips[i];
-                    if (c == null || c.name.StartsWith("__preview")) continue;
-                    if (list.Exists(x => x.name == c.name)) continue;
-                    list.Add(c);
-                }
-            }
-            _charClips = list.ToArray();
-            return _charClips;
-        }
 
         /// <summary>Which bounding-box axis the target size applies to.</summary>
         public enum Fit { Height, Length, Width }
