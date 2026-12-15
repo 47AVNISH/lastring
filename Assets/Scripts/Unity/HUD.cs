@@ -903,6 +903,13 @@ namespace LastRing.Unity
 
         /* ================= combat HUD ================= */
 
+        /// <summary>Physical screen centre in GUI units. The game camera
+        /// renders to the whole display, so the reticle has to sit on the
+        /// display's centre - not on the safe-area canvas centre, which drifts
+        /// sideways/down when a phone has a cutout or a rounded corner.</summary>
+        private static Vector2 AimCenter() =>
+            HudLayout.PxToGui(new Vector2(Screen.width * 0.5f, Screen.height * 0.5f));
+
         private void DrawCombatHud(float w, float h)
         {
             var local = _gm.Local;
@@ -931,11 +938,12 @@ namespace LastRing.Unity
             // rotated toward whoever hit us (fades with the 1.6 s timer).
             if (_gm.DamageFromT > 0f)
             {
+                var aim = AimCenter();
                 float rel = Mathf.DeltaAngle(local.Yaw, _gm.DamageFromYaw);
                 var prev = GUI.matrix;
-                GUIUtility.RotateAroundPivot(rel, new Vector2(w * 0.5f, h * 0.5f));
+                GUIUtility.RotateAroundPivot(rel, aim);
                 float a = Mathf.Clamp01(_gm.DamageFromT / 1.6f);
-                float cx = w * 0.5f, cy = h * 0.5f;
+                float cx = aim.x, cy = aim.y;
                 DrawRect(new Rect(cx - 30f, cy - 128f, 60f, 9f),
                     new Color(1f, 0.18f, 0.12f, 0.55f * a));
                 DrawRect(new Rect(cx - 18f, cy - 118f, 36f, 6f),
@@ -946,7 +954,8 @@ namespace LastRing.Unity
             // Crosshair (or the scope overlay while aiming down sights)
             if (local.Alive && !local.DisplayDowned && _gm.State == GameState.Playing)
             {
-                float cx = w * 0.5f, cy = h * 0.5f;
+                var aim = AimCenter();
+                float cx = aim.x, cy = aim.y;
 
                 if (local.Aiming)
                 {

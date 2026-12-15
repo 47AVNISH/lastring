@@ -50,6 +50,21 @@ namespace LastRing.Unity
         private WeaponId _builtWeapon = WeaponId.None;
         private byte _builtRarity = 255;
 
+        // Optional KayKit body (CC0). Null when the pack is absent, in which
+        // case the primitive soldier below stays visible.
+        private Animation _charAnim;
+        private string _charClip;
+
+        /// <summary>True when the KayKit body replaced the primitive soldier;
+        /// GameManager uses it to pick a weapon-hold pose that clears the wider
+        /// imported silhouette.</summary>
+        public bool ImportedBody;
+
+        /// <summary>Diagnostics: why the imported body was rejected, if it
+        /// was. Shown in the host diag line so a build tells us the reason.</summary>
+        public static int CharModels;
+        public static string CharError = "";
+
         // Hit flash (torso/head flash white).
         private readonly List<Renderer> _flashRends = new List<Renderer>();
         private readonly List<Color> _flashBase = new List<Color>();
@@ -210,6 +225,8 @@ namespace LastRing.Unity
             RegisterFlash(head, skin);
             RegisterFlash(helmet, teamDark);
 
+            TryCharacterModel();
+
             // Hit collider — what enemy raycasts hit (layer 8). The local
             // player needs none: other machines render their own copy.
             if (!IsLocal)
@@ -229,6 +246,88 @@ namespace LastRing.Unity
         }
 
         /* ---------------- primitive helpers ---------------- */
+
+        /// <summary>Swap the primitive soldier for a CC0 KayKit Adventurers
+        /// body when the pack is present. The procedural body stays built as
+        /// the fallback and its gun stays on <see cref="GunPivot"/>: only the
+        /// body renderers are hidden, so aiming/FPP logic is untouched.</summary>
+        private void TryCharacterModel()
+        {
+            // Team-readable silhouettes: armoured knight vs hooded rogue or
+            // ranger. All share the Rig_Medium skeleton, so one clip set works.
+            string key = Team == Team.Alpha ? "Knight"
+                       : (Mathf.Abs(Id) % 2 == 0 ? "Rogue" : "Ranger");
+            var model = ModelLibrary.SpawnLocal("KayKit/Characters/" + key, _mesh, 1.86f);
+            if (model == null) { CharError = "model"; return; }
+
+            var clips = ModelLibrary.CharacterClips();
+            if (clips.Length == 0) { CharError = "clips"; Destroy(model); return; }
+
+            var anim = model.AddComponent<Animation>();
+            anim.playAutomatically = false;
+            anim.cullingType = AnimationCullingType.AlwaysAnimate;
+            for (int i = 0; i < clips.Length; i++)
+            {
+                var c = clips[i];
+                if (c != null && anim.GetClip(c.name) == null) anim.AddClip(c, c.name);
+            }
+            if (anim.GetClip("Idle_A") == null)
+            {
+                CharError = "idle";
+                Destroy(anim);
+                Destroy(model);
+                return;
+            }
+
+            anim.Play("Idle_A");
+            _charClip = "Idle_A";
+            _charAnim = anim;
+            ImportedBody = true;
+            CharModels++;
+
+            // The imported torso is wider than the primitive one, so push the
+            // weapon out and forward or the cape hides it from TPP.
+            GunPivot.localPosition = new Vector3(0.58f, 1.06f, 0.30f);
+
+            // Hide the primitive body, but keep the gun + muzzle (they live
+            // under GunPivot) and the new model.
+            foreach (var r in _mesh.GetComponentsInChildren<Renderer>())
+                if (!r.transform.IsChildOf(GunPivot)
+                    && !r.transform.IsChildOf(model.transform))
+                    r.enabled = false;
+
+            foreach (var r in model.GetComponentsInChildren<Renderer>())
+            {
+                _flashRends.Add(r);
+                _flashBase.Add(new Color(0.86f, 0.86f, 0.86f));
+            }
+        }
+
+        /// <summary>Legacy locomotion state: idle / walk / run, with the clip
+        /// speed tracking actual movement so feet do not skate.</summary>
+        private void TickCharAnim()
+        {
+            if (_charAnim == null) return;
+
+            string want;
+            if (Downed) want = "Hit_A";
+            else if (_speed > 4.0f) want = "Running_A";
+            else if (_speed > 0.35f) want = "Walking_A";
+            else want = "Idle_A";
+
+            if (want != _charClip && _charAnim.GetClip(want) != null)
+            {
+                _charClip = want;
+                _charAnim.CrossFade(want, 0.18f);
+            }
+
+            var st = _charAnim[want];
+            if (st == null) return;
+            if (want == "Walking_A")
+                st.speed = Mathf.Clamp(_speed / 1.6f, 0.55f, 1.9f);
+            else if (want == "Running_A")
+                st.speed = Mathf.Clamp(_speed / 4.5f, 0.70f, 1.7f);
+        }
 
         private static Transform AddCube(Transform parent, string name, Vector3 pos,
             Vector3 scale, Color c)
@@ -734,6 +833,8 @@ namespace LastRing.Unity
                                        : Quaternion.identity;
             _mesh.localRotation = Quaternion.Slerp(_mesh.localRotation, want,
                 Mathf.Clamp01(dt * 10f));
+
+            TickCharAnim();
 
             // Walk cycle from actual motion — works for the local controller
             // and for snapshot-interpolated remotes alike.

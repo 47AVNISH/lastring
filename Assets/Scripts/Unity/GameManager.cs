@@ -73,6 +73,7 @@ namespace LastRing.Unity
         float _recoil;
         float _recoilHold;
         float _recoilYaw;   // small horizontal sway that rides with the kick
+        float _gunKick = 0f; // 0..1 weapon-model shove; decays every frame
         public int CountdownSec = -1;
         public readonly List<KeyValuePair<float, string>> KillFeed = new List<KeyValuePair<float, string>>();
         public string HostIp = "";
@@ -465,10 +466,10 @@ namespace LastRing.Unity
             if (Input.GetKeyDown(KeyCode.F4) && Local != null)
                 Local.Teleport(0f, 0f, 0f, Local.Yaw);
 
-            // F6 is the art-inspection key: park the local player 8 m from
-            // the nearest live hull, facing it. Imported models are only
-            // verifiable from a screenshot, and wandering the map to find a
-            // car is not a reliable test.
+            // Art-inspection keys: F6 parks the player 8 m from the nearest
+            // live hull, F7 from the nearest living enemy. Imported models are
+            // only verifiable from a screenshot, and wandering to find one is
+            // not a reliable test.
             if (Input.GetKeyDown(KeyCode.F6) && Local != null && Sim != null)
             {
                 var best = (MatchSim.VehicleEntity)null;
@@ -489,6 +490,30 @@ namespace LastRing.Unity
                     if (len < 0.01f) { ox = 0f; oz = -1f; len = 1f; }
                     float px = best.X + ox / len * 8f;
                     float pz = best.Z + oz / len * 8f;
+                    float yaw = Mathf.Atan2(best.X - px, best.Z - pz) * Mathf.Rad2Deg;
+                    Local.Teleport(px, 0f, pz, yaw);
+                }
+            }
+
+            if (Input.GetKeyDown(KeyCode.F7) && Local != null && Sim != null)
+            {
+                var lp = Local.transform.position;
+                PlayerState best = null;
+                float bestD = float.MaxValue;
+                foreach (var p in Sim.Players)
+                {
+                    if (p == Server.Local || !p.Alive) continue;
+                    float dx = p.X - lp.x, dz = p.Z - lp.z;
+                    float d = dx * dx + dz * dz;
+                    if (d < bestD) { bestD = d; best = p; }
+                }
+                if (best != null)
+                {
+                    float dx = lp.x - best.X, dz = lp.z - best.Z;
+                    float len = Mathf.Sqrt(dx * dx + dz * dz);
+                    if (len < 0.01f) { dx = 0f; dz = -1f; len = 1f; }
+                    float px = best.X + dx / len * 5.5f;
+                    float pz = best.Z + dz / len * 5.5f;
                     float yaw = Mathf.Atan2(best.X - px, best.Z - pz) * Mathf.Rad2Deg;
                     Local.Teleport(px, 0f, pz, yaw);
                 }
@@ -525,6 +550,7 @@ namespace LastRing.Unity
                 _recoil = Mathf.MoveTowards(_recoil, 0f, 16f * dt);
             }
             _recoilYaw = Mathf.MoveTowards(_recoilYaw, 0f, 22f * dt);
+            _gunKick = Mathf.MoveTowards(_gunKick, 0f, 9f * dt);
             if (DamageFromT > 0f) DamageFromT -= dt;
             PruneKillFeed();
 
@@ -734,7 +760,9 @@ namespace LastRing.Unity
                     $"pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)} " +
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
                     $"map={(int)WorldBuilder.Current} " +
-                    $"dm={DomScoreA}-{DomScoreB} gt={GunTier} " +
+                    $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
+                    $"cm={PlayerVisual.CharModels} ce={PlayerVisual.CharError} " +
+                    $"ch={ModelLibrary.CharacterClips().Length} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
                     TapDiag() +
@@ -2399,9 +2427,15 @@ namespace LastRing.Unity
                 if (Local.Visual != null && Local.Visual.GunPivot != null)
                 {
                     var gp = Local.Visual.GunPivot;
-                    Vector3 hold = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
+                    bool imp = Local.Visual.ImportedBody;
+                    Vector3 hold = Vector3.Lerp(imp ? CharacterGunHip : GunPivotHip,
+                        imp ? CharacterGunAim : GunPivotAim, _aimPose);
                     hold = Vector3.Lerp(hold, GunPivotSprint, _sprintPose);
                     hold = Vector3.Lerp(hold, GunPivotReload, _reloadPose);
+                    // Weapon recoil: a short shove back/up that decays. The
+                    // camera climb is applied separately in CameraRig; this is
+                    // what the player sees on the model itself.
+                    hold += new Vector3(0f, 0.03f * _gunKick, -0.09f * _gunKick);
                     gp.localPosition = hold;
                     if (gp.childCount > 0)
                     {
@@ -2412,6 +2446,7 @@ namespace LastRing.Unity
                             Quaternion.Euler(-24f, 24f, 0f), _sprintPose);
                         cant = Quaternion.Slerp(cant,
                             Quaternion.Euler(34f, 12f, -8f), _reloadPose);
+                        cant = cant * Quaternion.Euler(-7f * _gunKick, 0f, 0f);
                         gp.GetChild(0).localRotation = cant;
                     }
                 }
@@ -2646,6 +2681,11 @@ namespace LastRing.Unity
         private static readonly Vector3 GunPivotAim = new Vector3(0.40f, 1.50f, 0.30f);
         private static readonly Vector3 GunPivotSprint = new Vector3(0.54f, 1.16f, 0.06f);
         private static readonly Vector3 GunPivotReload = new Vector3(0.50f, 1.22f, 0.14f);
+
+        // KayKit bodies are wider and have a cape; the weapon has to sit
+        // further out/forward to stay visible from the shoulder camera.
+        private static readonly Vector3 CharacterGunHip = new Vector3(0.60f, 1.06f, 0.32f);
+        private static readonly Vector3 CharacterGunAim = new Vector3(0.46f, 1.46f, 0.34f);
         private float _sprintPose;             // smoothed lowered-weapon blend
         private float _reloadPose;             // smoothed reload-tilt blend
         private float _stepAcc;                // footstep cadence accumulator
@@ -3222,6 +3262,7 @@ namespace LastRing.Unity
             _recoilYaw += UnityEngine.Random.Range(-0.30f, 0.30f) * kick;
             _recoilYaw = Mathf.Clamp(_recoilYaw, -3.5f, 3.5f);
             _recoilHold = 0.18f;
+            _gunKick = 1f; // weapon-model shove, on top of the camera climb
         }
 
         /* ================================================================

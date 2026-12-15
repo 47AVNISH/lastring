@@ -24,10 +24,16 @@ tools/compile-check/obj/
 
 # Local build/smoke artifacts
 build_*.log
+cli_*.log
 screenshot_*.png
 smoke_*.png
 *.apk
 .utmp/
+
+# Raw third-party packs; the subset the game loads lives in
+# Assets/Resources/Models/ and is committed there.
+KayKit_Adventurers_2.0_FREE/
+KayKit_City_Builder_Bits_1.0_FREE/
 
 # OS
 .DS_Store

@@ -10,6 +10,8 @@ right thing to do and makes the source of every asset auditable.
 |---|---|---|---|---|
 | Nature Kit | `tree_oak`, `tree_default`, `tree_pineTallA`, `tree_palmTall` | Kenney | CC0 1.0 | https://kenney.nl/assets/nature-kit |
 | Car Kit | `car_sedan`, `car_suv`, `car_van` | Kenney | CC0 1.0 | https://kenney.nl/assets/car-kit |
+| KayKit Adventurers | `Knight`, `Ranger`, `Rogue` + `Rig_Medium_*` clips | Kay Lousberg | CC0 1.0 | https://kaylousberg.com |
+| KayKit City Builder Bits | `dumpster`, `bush`, `box_A`, `box_B` | Kay Lousberg | CC0 1.0 | https://kaylousberg.com |
 
 Files live in `Assets/Resources/Models/Kenney/` and are loaded by
 `Assets/Scripts/Unity/ModelLibrary.cs`. Every model is cosmetic: the

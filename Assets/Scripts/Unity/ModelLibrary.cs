@@ -16,16 +16,24 @@ namespace LastRing.Unity
             new Dictionary<string, GameObject>();
         private static readonly HashSet<string> Missing = new HashSet<string>();
 
-        /// <summary>Load (and cache) a model prefab. Returns null when the
-        /// asset is absent; the negative result is cached too, so a missing
-        /// key costs one lookup for the whole session.</summary>
+        /// <summary>Load (and cache) a model prefab. A key without a slash is
+        /// resolved under <c>Models/Kenney/</c>; a key with one is treated as a
+        /// full Resources path (KayKit packs use their own folders). Returns
+        /// null when the asset is absent; the negative result is cached too,
+        /// so a missing key costs one lookup for the whole session.</summary>
         public static GameObject Get(string key)
         {
             if (string.IsNullOrEmpty(key)) return null;
             if (Cache.TryGetValue(key, out var cached)) return cached;
             if (Missing.Contains(key)) return null;
 
-            var go = Resources.Load<GameObject>(Root + key);
+            // Three key styles: a bare Kenney name ("tree_oak"), a pack path
+            // ("KayKit/City/dumpster"), or a full Resources path
+            // ("Models/KayKit/Characters/Knight").
+            var path = key.StartsWith("Models/") ? key
+                     : key.IndexOf('/') >= 0 ? "Models/" + key
+                     : Root + key;
+            var go = Resources.Load<GameObject>(path);
             if (go == null)
             {
                 Missing.Add(key);
@@ -105,6 +113,37 @@ namespace LastRing.Unity
         private static readonly Dictionary<(int, Color), Material> TintCache =
             new Dictionary<(int, Color), Material>();
 
+        /* ---------------- KayKit characters ---------------- */
+
+        private static AnimationClip[] _charClips;
+
+        /// <summary>Legacy locomotion/death clips from the KayKit animation
+        /// FBX files. Loaded once; a pack-less build simply gets an empty
+        /// array and the procedural soldier stays visible.</summary>
+        public static AnimationClip[] CharacterClips()
+        {
+            if (_charClips != null) return _charClips;
+
+            var list = new List<AnimationClip>();
+            foreach (var path in new[]
+            {
+                "Models/KayKit/Anims/Rig_Medium_General",
+                "Models/KayKit/Anims/Rig_Medium_MovementBasic",
+            })
+            {
+                var clips = Resources.LoadAll<AnimationClip>(path);
+                for (int i = 0; i < clips.Length; i++)
+                {
+                    var c = clips[i];
+                    if (c == null || c.name.StartsWith("__preview")) continue;
+                    if (list.Exists(x => x.name == c.name)) continue;
+                    list.Add(c);
+                }
+            }
+            _charClips = list.ToArray();
+            return _charClips;
+        }
+
         /// <summary>Which bounding-box axis the target size applies to.</summary>
         public enum Fit { Height, Length, Width }
 
@@ -126,6 +165,24 @@ namespace LastRing.Unity
 
             StripPhysics(go);
             Normalise(go, target, fit, groundY);
+            return go;
+        }
+
+        /// <summary>Instantiate a model as a child at local zero, for character
+        /// bodies and hand props. Grounding uses the parent's Y so the model's
+        /// feet sit on the player's feet, not on world zero.</summary>
+        public static GameObject SpawnLocal(string key, Transform parent,
+            float target, Fit fit = Fit.Height)
+        {
+            var src = Get(key);
+            if (src == null) return null;
+
+            var go = Object.Instantiate(src, parent);
+            go.name = "model_" + key;
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            StripPhysics(go);
+            Normalise(go, target, fit, parent.position.y);
             return go;
         }
 

@@ -259,9 +259,12 @@ namespace LastRing.Unity
                 if (Mathf.Abs(x) < 11f && Mathf.Abs(z) < 11f) continue; // keep centre clear
                 if (Rules.NearDomPoint(x, z, 2.5f)) continue;
                 float s = rng.Range(1.2f, 2.2f);
-                Make(PrimitiveType.Cube, "crate_" + i, new Vector3(x, s * 0.5f, z),
+                float cyaw = rng.Range(0f, 90f);
+                var crate = Make(PrimitiveType.Cube, "crate_" + i, new Vector3(x, s * 0.5f, z),
                     new Vector3(s, s, s), ColorFrom(CratePalette[rng.Range(0, CratePalette.Length)]),
-                    Quaternion.Euler(0f, rng.Range(0f, 90f), 0f), 0.3f);
+                    Quaternion.Euler(0f, cyaw, 0f), 0.3f);
+                ReplaceVisuals(i % 2 == 0 ? "KayKit/City/box_A" : "KayKit/City/box_B",
+                    new[] { crate }, new Vector3(x, 0f, z), cyaw, s, byWidth: true);
                 AddObstacle(x, z, s + 0.6f, s + 0.6f, s);
             }
 
@@ -435,10 +438,12 @@ namespace LastRing.Unity
                 if (pick == 0)
                 {
                     var body = ColorFrom(rng.NextDouble() < 0.5 ? 0x2E5B46 : 0x4A5A66);
-                    Make(PrimitiveType.Cube, "dumpster", new Vector3(px, 0.7f, pz),
+                    var dBody = Make(PrimitiveType.Cube, "dumpster", new Vector3(px, 0.7f, pz),
                         new Vector3(2.3f, 1.4f, 1.25f), body, brot, 0.5f, 0.35f);
-                    MakeDecal(PrimitiveType.Cube, "dumpster_lid", new Vector3(px, 1.45f, pz),
+                    var dLid = MakeDecal(PrimitiveType.Cube, "dumpster_lid", new Vector3(px, 1.45f, pz),
                         new Vector3(2.4f, 0.12f, 1.35f), Mul(body, 0.8f), brot, 0.4f, 0.4f);
+                    ReplaceVisuals("KayKit/City/dumpster", new[] { dBody, dLid },
+                        new Vector3(px, 0f, pz), bb.yaw, 1.45f);
                     AddObstacle(px, pz, 2.5f, 1.5f, 1.45f);
                 }
                 else if (pick == 1)
@@ -451,12 +456,14 @@ namespace LastRing.Unity
                 }
                 else
                 {
-                    Make(PrimitiveType.Cube, "planter", new Vector3(px, 0.42f, pz),
+                    var pot = Make(PrimitiveType.Cube, "planter", new Vector3(px, 0.42f, pz),
                         new Vector3(1.7f, 0.84f, 1.7f), ColorFrom(0x8B8579), brot);
-                    MakeDecal(PrimitiveType.Sphere, "planter_leaf",
+                    var leaf = MakeDecal(PrimitiveType.Sphere, "planter_leaf",
                         new Vector3(px, 1.15f, pz), new Vector3(1.7f, 1.15f, 1.7f),
                         ColorFrom(st.Canopy[rng.Range(0, st.Canopy.Length)]),
                         Quaternion.identity, 0.3f);
+                    ReplaceVisuals("KayKit/City/bush", new[] { pot, leaf },
+                        new Vector3(px, 0f, pz), bb.yaw, 2.1f, byWidth: true);
                     AddObstacle(px, pz, 1.9f, 1.9f, 0.84f);
                 }
             }
@@ -794,6 +801,23 @@ namespace LastRing.Unity
                     new Vector3(x + rng.Range(-1.8f, 1.8f), 0.45f, z + rng.Range(-1.8f, 1.8f)),
                     new Vector3(1.8f, 1.1f, 1.8f), Mul(leaf, 0.78f), Quaternion.identity, 0.3f);
             SwapTreeVisual(first, species, x, z, bark, leaf);
+        }
+
+        /// <summary>Swap freshly built procedural prop visuals for a CC0
+        /// KayKit model. Collision and the seeded layout are untouched: the
+        /// procedural meshes stay as the fallback when the model is missing.</summary>
+        private static void ReplaceVisuals(string key, GameObject[] hide,
+            Vector3 pos, float yaw, float target, bool byWidth = false)
+        {
+            if (!ModelLibrary.Has(key)) return;
+            for (int i = 0; i < hide.Length; i++)
+            {
+                if (hide[i] == null) continue;
+                var r = hide[i].GetComponent<Renderer>();
+                if (r != null) r.enabled = false;
+            }
+            ModelLibrary.Spawn(key, _root, pos, yaw, target,
+                byWidth ? ModelLibrary.Fit.Width : ModelLibrary.Fit.Height);
         }
 
         /// <summary>Replace the just-built primitive tree with an imported
