@@ -56,6 +56,7 @@ arena and UI are all created from code.
 | Sprint | Shift | push the stick to the edge |
 | Pause / menu | Esc | II button |
 | Preview the touch layout | F1 | — |
+| End a solo practice round now | F9 | — |
 
 ## Build for phones (same WiFi)
 

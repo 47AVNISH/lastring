@@ -58,7 +58,7 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 | Android `versionCode` | `20` |
 | Diag revision | `r10` |
 | Protocol | `10` (v10 adds the map-maker layout to `Welcome`) |
-| APK | `Builds/Android/LastRing.apk` (~16.6 MB) |
+| APK | `Builds/Android/LastRing.apk` (~16.7 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
 | Core tests | 63/63 passing |
 | APK symbol check | 106/106 (`APK13_VERIFY_OK`) |
