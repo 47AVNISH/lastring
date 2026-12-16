@@ -210,7 +210,8 @@ namespace LastRing.Unity
             // Roof and canopy anchors recorded during placement (no rng
             // spent) so polish can be generated AFTER the rocks without
             // shifting the seeded stream for anything above.
-            var buildings = new List<(float x, float z, float w, float d, float h, float yaw)>();
+            var buildings = new List<(float x, float z, float w, float d, float h,
+                float yaw, bool downtown)>();
             // Child range of each procedural building, so the KayKit
             // assembler below can hide exactly that building's parts.
             var bparts = new List<(int first, int count)>();
@@ -354,7 +355,12 @@ namespace LastRing.Unity
                 BuildBuilding(kind, made, x, z, w, d, h, byaw, col, rng);
                 bparts.Add((firstChild, _root.childCount - firstChild));
                 AddObstacle(x, z, w + 1f, d + 1f, h);
-                buildings.Add((x, z, w, d, h, byaw));
+                // Downtown kit (CC0, Quaternius): if the pack is present, the
+                // box's renderers are hidden and a real facade is dropped on
+                // the same footprint. The box keeps the collision, so the
+                // seeded layout and every solid stay byte-identical.
+                bool dt = DressBuilding(kind, x, z, w, d, h, byaw, firstChild);
+                buildings.Add((x, z, w, d, h, byaw, dt));
             }
 
             // Crates
@@ -614,6 +620,7 @@ namespace LastRing.Unity
             for (int i = 0; i < buildings.Count && i < bparts.Count; i++)
             {
                 var bb = buildings[i];
+                if (bb.downtown) continue;   // Downtown kit already dressed it
                 if (bb.w < 4f || bb.d < 4f) continue;
                 if (!AssembleBlock(bb.x, bb.z, bb.w, bb.d, bb.h, bb.yaw)) continue;
 
@@ -634,6 +641,7 @@ namespace LastRing.Unity
                 // module roof; a second one would just float above the carpark.
                 if (assembled[i]) continue;
                 var bb = buildings[i];
+                if (bb.downtown) continue;   // kit roof, not our decals
                 if (bb.h < 7f || bb.w < 7f || bb.d < 7f) continue;
                 if (drng.NextDouble() > 0.6) continue;
                 var brot = Quaternion.Euler(0f, bb.yaw, 0f);
@@ -1759,6 +1767,44 @@ namespace LastRing.Unity
             tex.SetPixels32(pixels);
             tex.Apply(true);
             return tex;
+        }
+
+        /// <summary>Dress one procedural building with a Downtown kit model
+        /// (Quaternius, CC0). The procedural box keeps its collider; only its
+        /// renderers are hidden, so the sim and the seeded layout are
+        /// untouched and a missing pack leaves the old box on screen.
+        ///
+        /// Fit by height (the box height is what the player can shoot over),
+        /// then re-fit by width if the kit model turns out wider than the
+        /// footprint — an overhanging facade would let you walk into a wall
+        /// that bullets pass through.</summary>
+        private static bool DressBuilding(int kind, float x, float z,
+            float w, float d, float h, float yaw, int firstChild)
+        {
+            string key = kind == 0 ? "Downtown/Building_Large_2"
+                       : kind == 1 ? "Downtown/Building_Medium_2_001"
+                       : "Downtown/Building_Small_1";
+            if (!ModelLibrary.Has(key)) return false;
+
+            for (int i = firstChild; i < _root.childCount; i++)
+                foreach (var r in _root.GetChild(i).GetComponentsInChildren<Renderer>())
+                    r.enabled = false;
+
+            var pos = new Vector3(x, 0f, z);
+            var go = ModelLibrary.SpawnCentred(key, _root, pos, yaw, h);
+            if (go == null) return false;
+
+            var rs = go.GetComponentsInChildren<Renderer>();
+            var b = rs[0].bounds;
+            foreach (var r in rs) b.Encapsulate(r.bounds);
+            if (b.size.x > w + 0.4f || b.size.z > d + 0.4f)
+            {
+                Object.Destroy(go);
+                ModelLibrary.SpawnCentred(key, _root, pos, yaw,
+                    Mathf.Min(w, d) + 0.2f, ModelLibrary.Fit.Width);
+            }
+            Dressing++;
+            return true;
         }
 
         /// <summary>Keep procedurally scattered geometry out of the two team

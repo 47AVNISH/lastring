@@ -536,7 +536,16 @@ continuous terrain at every yaw. The draw count changed (26 → 22 + 15), but
 these are dressing draws made after gameplay structures inside the dressing
 stream, so they cannot move a building, crate or spawn.
 
-### 6.6 `HUD.cs` (~2100 lines) — IMGUI UI
+#**Downtown facades (v1.20).** The seeded office/warehouse/villa get a real
+building from the Quaternius Downtown kit: `DressBuilding` hides the box's
+renderers, keeps its collider, spawns the kit model centred on the footprint
+(`ModelLibrary.SpawnCentred`, which corrects the pack's inconsistent pivots),
+and re-fits by width if the model would overhang the collision box. The kit's
+atlases are committed beside the FBX so Unity binds them on import. A building
+dressed this way is flagged in the `buildings` tuple, so neither the KayKit
+module assembler nor the rooftop-prop pass touches it again.
+
+### 6.6 `HUD.cs` (~2100 lines) - IMGUI UI
 
 All UI is `OnGUI` with a design canvas of **1280×720**, scaled by `HudLayout.Scale`, translated by `HudLayout.SafeOriginPx` so notches don't cover buttons. Touch hit-testing uses the same `HudLayout` conversion (`PxToGui`), which is why buttons and taps agree.
 

@@ -40,6 +40,12 @@ The Hermit's Blessing outfit/
 # file, .glb is not importable here, and the geometry does not match the rig.
 gun skins/
 
+# Raw pack downloads. The curated subset that ships lives in
+# Assets/Resources/Models/ and is committed there; the packs themselves are
+# 240 MB+ and (for QAL releases) must not be redistributed as assets.
+Downtown City MegaKit*/
+character skins/
+
 # OS
 .DS_Store
 Thumbs.db

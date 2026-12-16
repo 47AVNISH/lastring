@@ -11,12 +11,22 @@ right thing to do and makes the source of every asset auditable.
 | Nature Kit | `tree_oak`, `tree_default`, `tree_pineTallA`, `tree_palmTall` | Kenney | CC0 1.0 | https://kenney.nl/assets/nature-kit |
 | Car Kit | `car_sedan`, `car_suv`, `car_van` | Kenney | CC0 1.0 | https://kenney.nl/assets/car-kit |
 | KayKit City Builder Bits | `dumpster`, `bush`, `box_A`, `box_B`, `bench`, `firehydrant`, `trash_A`, `watertower` | Kay Lousberg | CC0 1.0 | https://kaylousberg.com |
+| Downtown City MegaKit (standard) | `Building_Large_2`, `Building_Medium_2_001`, `Building_Small_1`, `Prop_ACUnit`, `Prop_Bollard`, `Prop_Planter_Single`, `Door_1` + 9 base-colour atlases | Quaternius | **CC0 1.0** (licence file in the pack) | https://quaternius.com |
 
-Files live in `Assets/Resources/Models/Kenney/` and
-`Assets/Resources/Models/KayKit/City/`, loaded by
+Files live in `Assets/Resources/Models/Kenney/`,
+`Assets/Resources/Models/KayKit/City/` and
+`Assets/Resources/Models/Downtown/`, loaded by
 `Assets/Scripts/Unity/ModelLibrary.cs`. Every model is cosmetic: the
 simulation owns collision, and the procedural builder remains the fallback if
 a file is missing.
+
+**Downtown buildings (v1.20).** Each seeded office/warehouse/villa now drops a
+Downtown kit building on its own footprint (`DressBuilding`): the procedural
+box's renderers are hidden, the box keeps the collider, and the model is fitted
+by height (re-fitted by width if it would overhang). The pack's atlases are
+committed next to the FBX so Unity binds the textures on import, which is why
+the facades now read as brick/metal with real window bands instead of grey
+boxes.
 
 ### Reviewed and rejected
 
@@ -59,6 +69,37 @@ The two files worth pursuing are `Rifle.glb` (already the right way round) and
 `Shotgun_2.glb` (after a 0.28 scale and an X→Z swap); the AR set works after an
 axis swap. The `_Body` files are add-on skins for the models they were cut
 from, not stand-alone weapons.
+
+### Character models in `character skins/` — pending licence + rig work
+
+`guitarist-rigged.fbx`, `hooded-rogue-rigged.fbx`, `samurai-rigged.fbx`
+(~20 MB each, skinned, each carrying an animation stack). Not wired in yet, for
+two reasons:
+
+1. **No licence file in the folder.** They look like Quaternius releases (the
+   naming style and rig match), which is usable — but note that Quaternius
+   moved new packs to the **Quaternius Asset License (QAL) v1.0**, not CC0. QAL
+   allows commercial use with no attribution but forbids redistributing the
+   *assets themselves* as a pack; the Downtown kit is one of the older CC0
+   releases, which is why it can sit in this public repo. Record the pack name
+   and the licence version before these are committed.
+2. **They are not a drop-in.** `PlayerVisual` is a primitive operator with a
+   `GunPivot`; a rigged body needs a `SkinnedMeshRenderer`, an animation source
+   (idle/walk/run/aim/death), a hand bone for the gun, and a scale/height fit.
+   The v1.16 KayKit attempt did exactly this and was removed in v1.17 because
+   the medieval silhouette did not fit — so if these ship, it should be as
+   **optional Locker skins** over the modern operator, not as the default body.
+
+### Gun packs worth using
+
+The current guns are procedural boxes. The closest drop-in that matches this
+project's low-poly art is **Quaternius — Ultimate Guns Pack** (on
+<https://quaternius.com>, "Guns / FPS"): modern rifles and pistols, plus an
+"Animated Guns Pack" with reload/fire clips. Licence is QAL for current
+releases: free commercial use, no credit, but do not redistribute the pack as
+an asset pack — so it should be imported per-machine or handled like the
+Kenney/KayKit CC0 sets only if the released version still says CC0.
+**Kenney** has a true-CC0 **Blaster Kit**, but it is sci-fi, not military.
 
 ## Everything else
 

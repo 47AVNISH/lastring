@@ -137,6 +137,23 @@ namespace LastRing.Unity
             return go;
         }
 
+        /// <summary>Like <see cref="Spawn"/> but re-centres the model on the
+        /// requested point using its measured bounds. Imported kit pieces do
+        /// not agree on where their pivot sits (a facade tile is authored
+        /// corner-first, a roof centre-first), and a building placed by pivot
+        /// drifts half its own width away from the collision box it is meant
+        /// to dress.</summary>
+        public static GameObject SpawnCentred(string key, Transform parent,
+            Vector3 pos, float yaw, float target, Fit fit = Fit.Width)
+        {
+            var go = Spawn(key, parent, pos, yaw, target, fit);
+            if (go == null) return null;
+            var b = BoundsOf(go.GetComponentsInChildren<Renderer>());
+            go.transform.position += new Vector3(pos.x - b.center.x, 0f,
+                pos.z - b.center.z);
+            return go;
+        }
+
         /// <summary>Instantiate a model as a child at local zero, for character
         /// bodies and hand props. Grounding uses the parent's Y so the model's
         /// feet sit on the player's feet, not on world zero.</summary>
