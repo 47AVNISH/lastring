@@ -36,6 +36,10 @@ KayKit_Adventurers_2.0_FREE/
 KayKit_City_Builder_Bits_1.0_FREE/
 The Hermit's Blessing outfit/
 
+# Unlicensed / unconverted source models. See Docs/CREDITS.md: no licence
+# file, .glb is not importable here, and the geometry does not match the rig.
+gun skins/
+
 # OS
 .DS_Store
 Thumbs.db

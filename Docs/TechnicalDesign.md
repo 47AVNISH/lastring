@@ -67,7 +67,10 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 **Working today**
 - LAN discovery + join by IP, up to 8 players, host migration is *not* supported (host leaves = match ends).
-- 4 maps, seeded and identical on every client.
+- 5 maps, seeded and identical on every client: four seeded city variants plus
+  **WORKS**, a hand-authored arena (3 lanes, a walk-through two-storey centre
+  building with a roof deck, gantry, container yard) that is 180° rotationally
+  symmetric.
 - Battle Royale: loot with rarity/attachments, armour, helmets, grenades, medkits, credits, DBNO + revives, vehicles, airdrops, buy stations, 4 classes, shrinking zone.
 - TDM: fixed loadout, 2.5 s respawns, first to 40, 7-minute cap.
 - Domination: 3 flags, capture rings, 1 pt/flag/s, first to 200, 8-minute cap.
@@ -497,6 +500,30 @@ Pipeline:
 **The seeded contract:** every random draw happens in a fixed order from `MapSeed`. `Style` counts are part of that order. If you insert a new random call before existing ones, the whole map changes and both peers still agree — but hand-tuned positions (flags, stations, vehicles) may break. Add polish **after** gameplay structures, or use a separate `Prng` stream.
 
 **Collision contract:** `AddObstacle(x, z, w, d, top)` pushes both a minimap `Rect` and a `MatchSim.Solid`. If a visual model is bigger than its solid, players will clip visually or shoot through invisible walls. Keep them in sync.
+
+**Fifth map: WORKS (v1.20).** The other four arenas are one seeded city with
+different palettes, counts and a `CenterKind` landmark — which is exactly why
+they read as variants of one street. `MapId.Works` takes a different path:
+its `Style` counts are all zero (no seeded city at all) and `BuildCenter`
+case 4 calls `BuildWorks`, a hand-written layout: a 20 × 16 m two-storey
+building you can run *through* (four doorways, a 6 m light well) and stand
+*on* (roof deck, parapet, two 24° ramps), a container zig-zag on the north
+lane, low cover and a wreck on the south lane, a gantry and four floodlight
+masts for silhouette. Every piece is emitted through a local `Box` helper that
+adds the mesh and the solid in one call, and through `Pair`, which also emits
+the 180° twin — so the map is symmetric by construction, not by review. The
+±x spawn lanes (|x| &gt; 38) and the three Domination rings stay clear because
+flags, loot, buy stations, vehicles and airdrops are all placed against
+`Solids`.
+
+**Scenery audit (v1.20).** `AuditScenery()` runs at the end of every build and
+logs any renderer whose bounds exceed 8 m outside the known arena shells, into
+`WorldBuilder.BigScenery` (diag header, `big=`) and the player log. It exists
+because the "giant pipe you can walk through" players reported turned out to
+be the imported KayKit streetlight: it imports lying on its side, so a
+height-fit scaled its *arm* to 5.5 m and each lamp became a ~20 m tube. The
+audit names that object instead of leaving it to guesswork, and the streetlight
+swap is now disabled.
 
 **Perimeter and horizon (v1.19):** the 7 m border wall used to read as one flat
 dark plane in shadow, so each side now carries a plinth, two reveal bands and

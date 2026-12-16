@@ -12,6 +12,7 @@ namespace LastRing.Unity
         Harbor = 1,
         Foundry = 2,
         Ridge = 3,
+        Works = 4,      // hand-authored: lanes, centre building, roof
     }
 
     /// <summary>Builds the arena procedurally from a FIXED seed so every player
@@ -20,10 +21,10 @@ namespace LastRing.Unity
     public static class WorldBuilder
     {
         public const uint MapSeed = 20260101u;
-        public const int MapCount = 4;
+        public const int MapCount = 5;
 
         public static readonly string[] MapNames =
-        { "CROSSROADS", "HARBOR", "FOUNDRY", "RIDGE" };
+        { "CROSSROADS", "HARBOR", "FOUNDRY", "RIDGE", "WORKS" };
 
         public static MapId Current = MapId.Crossroads;
 
@@ -54,6 +55,13 @@ namespace LastRing.Unity
         /// <summary>How many procedural buildings the assembler rebuilt from
         /// imported modules in the last build.</summary>
         public static int Blocks;
+
+        /// <summary>Short list of scenery objects whose bounds exceed 8 m in
+        /// any axis, e.g. "wall_n(122.0s)". Mis-scaled imported props (a
+        /// streetlight scaled by its arm instead of its post) show up here as
+        /// a 20 m "pipe" nobody can explain; the list is logged with the
+        /// build and copied into the diag header.</summary>
+        public static string BigScenery = "";
 
         /// <summary>City-builder modules: Resources key, native footprint width
         /// and native height. Every module is ~2.0 x 2.0 in its own units.</summary>
@@ -128,6 +136,23 @@ namespace LastRing.Unity
                         GroundBase = 0x5B6B3E, GroundLight = 0x6A7B49,
                         GroundDark = 0x4D5C35, RoadColor = 0x4A4438,
                         FogDensity = 0.0038f, FogColor = new Color(0.70f, 0.78f, 0.72f),
+                    };
+
+                case MapId.Works:
+                    // Hand-authored arena: no seeded city at all (every
+                    // count is zero), so the layout in BuildWorks is the whole
+                    // map. Cold north-light haze instead of the warm others.
+                    return new Style
+                    {
+                        Buildings = new[] { 0x8C8C8C, 0x7E8A94 },
+                        Canopy = new[] { 0x3F7A34, 0x47853B },
+                        BuildingCount = 0, TreeCount = 0, CrateCount = 0,
+                        LowWallCount = 0, RockCount = 0,
+                        Roads = false, Lamps = false, CenterKind = 4,
+                        GroundBase = 0x60625F, GroundLight = 0x6C6E6B,
+                        GroundDark = 0x535553, RoadColor = 0x33363B,
+                        FogDensity = 0.0042f,
+                        FogColor = new Color(0.66f, 0.70f, 0.74f),
                     };
 
                 default:
@@ -472,13 +497,14 @@ namespace LastRing.Unity
                         var head = MakeDecal(PrimitiveType.Cube, "lamp_head",
                             new Vector3(lx, 5.28f, lz) + armDir * 1.75f,
                             new Vector3(0.7f, 0.22f, 0.7f), headCol, Quaternion.identity, 0.9f);
-                        // KayKit streetlight (CC0), same 5.5 m post over the
-                        // same collision box; the arm is yawed to face the road
-                        // like the procedural one it replaces.
-                        if (ReplaceVisuals("KayKit/City/streetlight",
-                                new[] { pole, arm, head }, new Vector3(lx, 0f, lz),
-                                Mathf.Atan2(armDir.x, armDir.z) * Mathf.Rad2Deg, 5.5f))
-                            Dressing++;                    }
+                        // Imported streetlight deliberately NOT used (v1.20):
+                        // the KayKit asset imports lying on its side, so the
+                        // height-fit scales the *arm* to 5.5 m and the model
+                        // becomes a ~20 m tube across the road — the "giant
+                        // pipe you can walk through" players reported. The
+                        // procedural pole/arm/head above already matches the
+                        // 5.5 m collision box, so it stays the visual.
+                    }
                 }
             }
 
@@ -649,6 +675,7 @@ namespace LastRing.Unity
             }
 
             StaticBatchingUtility.Combine(_root.gameObject);
+            AuditScenery();
 
             // Hand-placed cover goes on last, after batching, so editing a
             // layout never has to rebuild or un-batch the procedural arena.
@@ -1347,6 +1374,198 @@ namespace LastRing.Unity
             if (model != null) ModelLibrary.TintRock(model, stone);
         }
 
+        /// <summary>"WORKS" — the hand-authored arena. Every other map is a
+        /// seeded city variant; this one is drawn by hand around three lanes
+        /// and a centre building you can run *through* and stand *on*, and it
+        /// is 180° rotationally symmetric (every piece is emitted with its
+        /// mirror through the origin), so neither team owns a better half.
+        ///
+        /// Coordinates are metres from the centre (the arena is ±60). Two
+        /// things must stay clear: the ±x spawn lanes (|x| &gt; 38) and the
+        /// Domination rings at (-32, 4), (32, 4) and (0, -34) — the sim places
+        /// flags, buy stations, loot, vehicles and airdrops against
+        /// <see cref="Solids"/>, and a flag inside a container is dead weight.
+        /// </summary>
+        private static void BuildWorks()
+        {
+            const int Concrete = 0x8F908A;
+            const int ConcreteDark = 0x6E706F;
+            const int Trim = 0x7B7E7C;
+            const int Steel = 0x556270;
+            const int Rust = 0x9A5C35;
+            const int Paint = 0xC9772A;      // safety orange, used sparingly
+            const int Asphalt = 0x33363B;
+            const int Deck = 0x7C7F7F;
+
+            // A cube that is also a solid: the mesh and the sim's AABB come
+            // from the same call, which is the only way they stay in sync.
+            void Box(string n, float x, float z, float w, float d,
+                float y0, float h, int col)
+            {
+                Make(PrimitiveType.Cube, n, new Vector3(x, y0 + h * 0.5f, z),
+                    new Vector3(w, h, d), ColorFrom(col), Quaternion.identity, 0.3f);
+                AddObstacle(x, z, w, d, y0 + h);
+            }
+
+            // Emit a piece and its 180° twin, so the map is symmetric by
+            // construction instead of by review.
+            void Pair(string n, float x, float z, float w, float d,
+                float y0, float h, int col)
+            {
+                Box(n, x, z, w, d, y0, h, col);
+                if (x != 0f || z != 0f)
+                    Box(n + "_m", -x, -z, w, d, y0, h, col);
+            }
+
+            /* ---------------- ground treatment ---------------- */
+            MakeDecal(PrimitiveType.Cube, "works_apron", new Vector3(0f, 0.008f, 0f),
+                new Vector3(112f, 0.016f, 26f), ColorFrom(ConcreteDark),
+                Quaternion.identity, 0.05f);
+            MakeDecal(PrimitiveType.Cube, "works_road", new Vector3(0f, 0.016f, 0f),
+                new Vector3(112f, 0.02f, 13f), ColorFrom(Asphalt),
+                Quaternion.identity, 0.05f);
+            for (float x = -52f; x <= 52f; x += 8f)
+                for (int s = -1; s <= 1; s += 2)
+                    MakeDecal(PrimitiveType.Cube, "works_dash",
+                        new Vector3(x, 0.032f, s * 5.2f),
+                        new Vector3(3.4f, 0.02f, 0.3f),
+                        new Color(0.92f, 0.88f, 0.66f), Quaternion.identity, 0.05f);
+            // Hazard chevrons where the ramps meet the apron.
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int i = 0; i < 3; i++)
+                    MakeDecal(PrimitiveType.Cube, "works_hazard",
+                        new Vector3(sx * (3.6f + i * 1.5f), 0.034f, 8.6f),
+                        new Vector3(0.9f, 0.02f, 1.4f), ColorFrom(Paint),
+                        Quaternion.Euler(0f, 28f, 0f), 0.05f);
+
+            /* ---------------- the Works: 20 x 16 m, two levels ----------------
+             * Ground floor is a cross corridor (doors on all four faces) lit by
+             * a 6 m light well; the roof deck is the power position, reachable
+             * by a ramp on the north and the south face, with parapet cover.
+             */
+            Box("works_deck_n", 0f, 5.5f, 20f, 5f, 3.0f, 0.4f, Deck);
+            Box("works_deck_s", 0f, -5.5f, 20f, 5f, 3.0f, 0.4f, Deck);
+
+            Box("works_wall_n_w", -5.75f, 8f, 8.5f, 0.6f, 0f, 3.0f, Concrete);
+            Box("works_wall_n_e", 5.75f, 8f, 8.5f, 0.6f, 0f, 3.0f, Concrete);
+            Box("works_wall_s_w", -5.75f, -8f, 8.5f, 0.6f, 0f, 3.0f, Concrete);
+            Box("works_wall_s_e", 5.75f, -8f, 8.5f, 0.6f, 0f, 3.0f, Concrete);
+            Box("works_wall_w_n", -10f, 5.5f, 0.6f, 5f, 0f, 3.0f, ConcreteDark);
+            Box("works_wall_w_s", -10f, -5.5f, 0.6f, 5f, 0f, 3.0f, ConcreteDark);
+            Box("works_wall_e_n", 10f, 5.5f, 0.6f, 5f, 0f, 3.0f, ConcreteDark);
+            Box("works_wall_e_s", 10f, -5.5f, 0.6f, 5f, 0f, 3.0f, ConcreteDark);
+
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sz = -1; sz <= 1; sz += 2)
+                    Box("works_pier", sx * 9.6f, sz * 7.6f, 1.1f, 1.1f, 0f, 3.4f, Trim);
+
+            // Railing around the light well, parapet around the outer edge.
+            Box("works_rail_n", 0f, 3.15f, 19.4f, 0.3f, 3.4f, 0.9f, Steel);
+            Box("works_rail_s", 0f, -3.15f, 19.4f, 0.3f, 3.4f, 0.9f, Steel);
+            Box("works_par_n", 0f, 8.15f, 20.6f, 0.3f, 3.4f, 1.05f, ConcreteDark);
+            Box("works_par_s", 0f, -8.15f, 20.6f, 0.3f, 3.4f, 1.05f, ConcreteDark);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Box("works_par_e", 10.15f, s * 5.5f, 0.3f, 5f, 3.4f, 1.05f, ConcreteDark);
+                Box("works_par_w", -10.15f, s * 5.5f, 0.3f, 5f, 3.4f, 1.05f, ConcreteDark);
+            }
+            // Roof cover, mirrored so the deck plays the same from both ends.
+            Pair("works_roof_cover", 6f, 5.6f, 5f, 0.9f, 3.4f, 1.1f, ConcreteDark);
+
+            // Ramps: 24° over 8.6 m lifts 3.5 m to the 3.4 m deck. No solid:
+            // the CharacterController walks the real collider, exactly like
+            // the Crossroads ramps.
+            for (int s = -1; s <= 1; s += 2)
+                Make(PrimitiveType.Cube, "works_ramp",
+                    new Vector3(0f, 1.75f, s * 12.2f),
+                    new Vector3(5.2f, 0.5f, 8.6f), ColorFrom(ConcreteDark),
+                    Quaternion.Euler(s * 24f, 0f, 0f), 0.3f);
+
+            /* ---------------- north lane: container zig-zag ---------------- */
+            Pair("works_c1", 18f, 26f, 12f, 2.6f, 0f, 2.6f, Steel);
+            Pair("works_c1b", 18f, 26f, 12f, 2.6f, 2.6f, 2.6f, Rust);
+            Pair("works_c2", 30f, 20f, 2.6f, 10f, 0f, 2.6f, Rust);
+            Pair("works_lw_n", 6f, 31f, 7f, 0.7f, 0f, 1.15f, ConcreteDark);
+            Pair("works_crate_n1", 25f, 31f, 1.6f, 1.6f, 0f, 1.6f, 0x8A6B42);
+            Pair("works_crate_n2", 26.7f, 31f, 1.6f, 1.6f, 0f, 1.6f, 0x9A7B4F);
+
+            // Container ribbing: eight thin vertical decals per box. Without
+            // it a flat rust slab 5 m tall reads as a wall, not a container.
+            for (int i = 0; i < 8; i++)
+            {
+                float rx = 13f + i * 1.4f;
+                MakeDecal(PrimitiveType.Cube, "works_rib",
+                    new Vector3(rx, 2.55f, 24.66f),
+                    new Vector3(0.16f, 5.1f, 0.06f), ColorFrom(0x7A4526),
+                    Quaternion.identity, 0.2f);
+                MakeDecal(PrimitiveType.Cube, "works_rib",
+                    new Vector3(-rx, 2.55f, -24.66f),
+                    new Vector3(0.16f, 5.1f, 0.06f), ColorFrom(0x7A4526),
+                    Quaternion.identity, 0.2f);
+            }
+
+            /* ---------------- mid apron: break the long sightlines -------- */
+            Pair("works_apron_block", 8f, 10f, 3.2f, 0.8f, 0f, 1.15f, Concrete);
+            Pair("works_apron_block2", 8f, -10f, 0.8f, 3.2f, 0f, 1.15f, Concrete);
+
+            /* ---------------- south lane: long sightline, low cover -------- */
+            Pair("works_jersey", 10f, -27f, 8f, 0.7f, 0f, 1.2f, Concrete);
+            Pair("works_wreck", 21f, -25f, 4.8f, 2.2f, 0f, 1.15f, 0x6A5B4C);
+            Pair("works_wreck_cab", 20.2f, -25f, 2f, 2f, 1.15f, 0.7f, Steel);
+            Pair("works_kiosk", 31f, -30f, 3.6f, 3.6f, 0f, 2.6f, Concrete);
+            Pair("works_block_s", 30f, -20f, 1.6f, 4f, 0f, 1.6f, ConcreteDark);
+
+            /* ---------------- flank sightline breakers -------------------- */
+            Pair("works_flank_n", 14f, 18f, 0.6f, 5f, 0f, 1.1f, ConcreteDark);
+            Pair("works_flank_s", 14f, -18f, 5f, 0.6f, 0f, 1.1f, ConcreteDark);
+            Pair("works_approach", 14f, 0f, 2.4f, 2.4f, 0f, 1.2f, Concrete);
+
+            /* ---------------- silhouette: masts, gantry, corner yard ------- */
+            for (int s = -1; s <= 1; s += 2)
+            {
+                // Floodlight masts: solid, 0.6 m square, so they are cover
+                // and not a walk-through ghost.
+                Box("works_mast", 13f, s * 13f, 0.6f, 0.6f, 0f, 7.2f, Trim);
+                Box("works_mast_m", -13f, -s * 13f, 0.6f, 0.6f, 0f, 7.2f, Trim);
+                MakeDecal(PrimitiveType.Cube, "works_lamp_head",
+                    new Vector3(13f, 7.3f, s * 13f), new Vector3(0.5f, 0.5f, 0.5f),
+                    ColorFrom(0xD8D2A8), Quaternion.identity, 0.9f);
+                MakeDecal(PrimitiveType.Cube, "works_lamp_head",
+                    new Vector3(-13f, 7.3f, -s * 13f), new Vector3(0.5f, 0.5f, 0.5f),
+                    ColorFrom(0xD8D2A8), Quaternion.identity, 0.9f);
+            }
+
+            // Gantry framing the mid lane: posts are solid, the beam is 6 m up
+            // (out of reach) and therefore visual only. Written once each side
+            // so the two halves are exact twins.
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int zz = -1; zz <= 1; zz += 2)
+                    Box("works_gantry_post", sx * 20f, zz * 4.4f,
+                        0.5f, 0.5f, 0f, 6.2f, Steel);
+            for (int sx = -1; sx <= 1; sx += 2)
+                MakeDecal(PrimitiveType.Cube, "works_gantry_beam",
+                    new Vector3(sx * 20f, 6.3f, 0f), new Vector3(0.7f, 0.6f, 9.4f),
+                    ColorFrom(Steel), Quaternion.identity, 0.4f);
+
+            Pair("works_yard_crate", 34f, 34f, 3f, 3f, 0f, 2.4f, 0x8A6B42);
+            Pair("works_yard_crate_b", 34f, 30.6f, 2.2f, 2.2f, 0f, 1.4f, Trim);
+
+            // A little paint so the concrete is not one flat grey: a safety
+            // band on each container's inner face and a sign on each kiosk.
+            MakeDecal(PrimitiveType.Cube, "works_band",
+                new Vector3(18f, 2.1f, 24.65f), new Vector3(12.2f, 0.4f, 0.06f),
+                ColorFrom(Paint), Quaternion.identity, 0.1f);
+            MakeDecal(PrimitiveType.Cube, "works_band",
+                new Vector3(-18f, 2.1f, -24.65f), new Vector3(12.2f, 0.4f, 0.06f),
+                ColorFrom(Paint), Quaternion.identity, 0.1f);
+            MakeDecal(PrimitiveType.Cube, "works_sign",
+                new Vector3(31f, 2.9f, -28.15f), new Vector3(2.8f, 1.2f, 0.08f),
+                ColorFrom(Paint), Quaternion.identity, 0.1f);
+            MakeDecal(PrimitiveType.Cube, "works_sign",
+                new Vector3(-31f, 2.9f, 28.15f), new Vector3(2.8f, 1.2f, 0.08f),
+                ColorFrom(Paint), Quaternion.identity, 0.1f);
+        }
+
         /// <summary>The map's signature centrepiece. All four are readable from
         /// a distance and give the map a different fight shape: a raised
         /// crossroads platform, a container maze, a foundry silo yard, or a
@@ -1410,10 +1629,16 @@ namespace LastRing.Unity
                             new Vector3(4.8f, 0.8f, 4.8f), ColorFrom(0x6C7072),
                             Quaternion.identity, 0.4f, 0.5f);
                         AddObstacle(x, -3f, 4.6f, 4.6f, 9.8f);
-                        // Pipe runs from each silo to the catwalk.
+                        // Pipework out of each silo, over the yard, ending at
+                        // the catwalk. Raised to 7.6 m: the catwalk deck is
+                        // 4.45 m, so a player standing on it (eyes ≈ 6.2 m)
+                        // passes under this instead of through it. It is
+                        // deliberately unreachable, which is why it needs no
+                        // collider — the old version sat at 6.2 m where the
+                        // catwalk player's head went straight through it.
                         Make(PrimitiveType.Cylinder, "pipe",
-                            new Vector3(x, 6.2f, 1.4f),
-                            new Vector3(0.5f, 6.4f, 0.5f), ColorFrom(0x9A6A3A),
+                            new Vector3(x, 7.6f, 2.9f),
+                            new Vector3(0.42f, 4.5f, 0.42f), ColorFrom(0x9A6A3A),
                             Quaternion.Euler(90f, 0f, 0f), 0.35f, 0.5f);
                     }
                     // Raised catwalk across the yard.
@@ -1454,6 +1679,10 @@ namespace LastRing.Unity
                     AddObstacle(0f, 0f, 4.8f, 4.8f, 7.7f);
                     break;
                 }
+
+                case 4: // Works — the hand-authored arena
+                    BuildWorks();
+                    break;
 
                 default: // Crossroads platform + ramps
                 {
@@ -1541,6 +1770,35 @@ namespace LastRing.Unity
             float bx = Rules.MapHalfSize - 16f;
             return Mathf.Abs(z) < 16f + margin
                 && Mathf.Abs(x) > bx - 10f - margin;
+        }
+
+        /// <summary>Log every scenery object whose bounds are suspiciously
+        /// large. This is how a mis-scaled imported model ("a giant pipe you
+        /// can walk through") gets named instead of guessed at.</summary>
+        private static void AuditScenery()
+        {
+            var sb = new System.Text.StringBuilder();
+            int n = 0;
+            foreach (var r in _root.GetComponentsInChildren<Renderer>())
+            {
+                var b = r.bounds;
+                float m = Mathf.Max(b.size.x, Mathf.Max(b.size.y, b.size.z));
+                if (m < 8f) continue;
+                // The arena shells are supposed to be huge: ground plane, the
+                // two roads, four border walls and their caps. Everything else
+                // this large is a mistake.
+                string nm = r.gameObject.name;
+                if (nm == "ground" || nm.StartsWith("road_") || nm == "outfield"
+                    || nm.StartsWith("wall_") || nm.StartsWith("cap_")
+                    || nm.StartsWith("hill_") || nm.StartsWith("mountain_"))
+                    continue;
+                bool solid = r.GetComponent<Collider>() != null;
+                sb.Append(nm).Append('(')
+                  .Append(m.ToString("F1")).Append(solid ? "s" : "v").Append(") ");
+                if (++n >= 10) break;
+            }
+            BigScenery = n == 0 ? "none" : sb.ToString().Trim();
+            Debug.Log("[world] big: " + BigScenery);
         }
 
         private static void AddObstacle(float x, float z, float w, float d, float top)
