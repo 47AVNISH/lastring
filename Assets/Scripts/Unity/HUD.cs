@@ -15,7 +15,7 @@ namespace LastRing.Unity
         private GameManager _gm;
 
         // styles (created lazily inside OnGUI)
-        private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _btnMode, _btnKit, _center;
+        private GUIStyle _title, _h1, _label, _small, _btn, _btnBig, _btnMode, _btnKit, _btnMap, _center;
         private Texture2D _white, _circle, _vig;
         private Texture2D _btnBg, _btnBgHover, _btnBgActive;
 
@@ -51,6 +51,9 @@ namespace LastRing.Unity
         private float _mapRefreshAt;
         private string _mapMsg = "";
         private float _mapMsgUntil;
+        private readonly List<string> _mapUndo = new List<string>();
+        private readonly List<string> _mapRedo = new List<string>();
+        private bool _mapStroke;
         private Rect _mapTopBar;
         private Rect _mapBottomBar;
         private GUIStyle _mapTitle, _mapInfo;
@@ -122,7 +125,7 @@ namespace LastRing.Unity
 
                     // Post-match results cover the combat HUD; the scoreboard
                     // (TAB / K-D button) sits on top during live play.
-                    if (_gm.State == GameState.Finished && !_gm.Solo) DrawResults(w, h);
+                    if (_gm.State == GameState.Finished) DrawResults(w, h);
                     else if (ShowScoreboard()) DrawScoreboard(w, h);
 
                     if (_gm.Local == null) DrawConnecting(w, h);
@@ -167,6 +170,7 @@ namespace LastRing.Unity
                 new Color(Accent.r, Accent.g, Accent.b, 0.85f));
             // Version tag, top-right — the build identifies itself.
             GUI.Label(new Rect(w - 176, 14, 162, 30), "v" + Application.version, _small);
+            DrawRankCard();
             if (_gm.Status.Length > 0)
                 GUI.Label(new Rect(0, h * 0.10f + 94, w, 30), _gm.Status,
                     _gm.Status.StartsWith("Join failed") || _gm.Status.StartsWith("Disconnected")
@@ -291,6 +295,93 @@ namespace LastRing.Unity
 
         /* ================= connecting / lobbies ================= */
 
+        /// <summary>Level badge, rank and XP bar in the menu's top-left
+        /// corner: the one place progression is visible before a match.</summary>
+        private void DrawRankCard()
+        {
+            Profile.EnsureLoaded();
+
+            // The diag fingerprint is drawn in raw pixels at the very top of
+            // the screen (GameManager.DiagTick), so push the card below it -
+            // 74 raw px expressed in this scaled design space.
+            float top = Mathf.Max(12f, 74f / Mathf.Max(0.5f, HudLayout.Scale));
+            float d = top - 12f;
+
+            var panel = new Rect(16f, top, 372f, 64f);
+            DrawPanel(panel, 0.55f);
+
+            var badge = new Rect(24f, 20f + d, 48f, 48f);
+            DrawRect(badge, new Color(0.06f, 0.07f, 0.09f, 0.9f));
+            DrawRect(new Rect(badge.x, badge.y, badge.width, 2f), Accent);
+            DrawRect(new Rect(badge.x, badge.yMax - 2f, badge.width, 2f), Accent);
+            DrawRect(new Rect(badge.x, badge.y, 2f, badge.height), Accent);
+            DrawRect(new Rect(badge.xMax - 2f, badge.y, 2f, badge.height), Accent);
+
+            var lv = new GUIStyle(_center) { fontSize = 26, fontStyle = FontStyle.Bold };
+            lv.normal.textColor = Color.white;
+            GUI.Label(badge, Profile.Level.ToString(), lv);
+
+            var rank = new GUIStyle(_label) { fontSize = 19, fontStyle = FontStyle.Bold };
+            rank.normal.textColor = Accent;
+            GUI.Label(new Rect(82f, 16f + d, 290f, 24f), Profile.Rank, rank);
+
+            int into = Progression.XpInto(Profile.Xp);
+            int need = Progression.XpNeed(Profile.Xp);
+            var det = new GUIStyle(_small) { fontSize = 14 };
+            det.normal.textColor = new Color(1f, 1f, 1f, 0.72f);
+            GUI.Label(new Rect(82f, 38f + d, 290f, 18f),
+                "LEVEL " + Profile.Level + "   ·   "
+                + (need > 0 ? into + " / " + need + " XP" : "MAX LEVEL")
+                + "   ·   " + Profile.Matches
+                + (Profile.Matches == 1 ? " MATCH" : " MATCHES"), det);
+
+            DrawXpBar(new Rect(82f, 62f + d, 292f, 6f), into, need);
+        }
+
+        /// <summary>Amber XP fill on a dark trough.</summary>
+        private void DrawXpBar(Rect r, int into, int need)
+        {
+            DrawRect(r, new Color(0f, 0f, 0f, 0.55f));
+            if (need <= 0)
+            {
+                DrawRect(r, new Color(Accent.r, Accent.g, Accent.b, 0.85f));
+                return;
+            }
+            float t = Mathf.Clamp01(into / (float)need);
+            DrawRect(new Rect(r.x, r.y, r.width * t, r.height),
+                new Color(Accent.r, Accent.g, Accent.b, 0.9f));
+        }
+
+        /// <summary>The round's XP payout, shown between the banner and the
+        /// roster. Level-ups get the louder line.</summary>
+        private void DrawMatchAward(float cx, float h)
+        {
+            var a = Profile.LastAward;
+            if (!a.Valid) return;
+
+            var panel = new Rect(cx - 320f, h * 0.30f - 58f, 640f, 50f);
+            DrawPanel(panel, 0.5f);
+
+            string head = a.LevelUp
+                ? "LEVEL UP   ·   LEVEL " + a.LevelAfter + "  ·  "
+                  + Progression.RankName(a.LevelAfter)
+                : "LEVEL " + a.LevelAfter + "  ·  " + Progression.RankName(a.LevelAfter);
+            var hs = new GUIStyle(_center) { fontSize = 19, fontStyle = FontStyle.Bold };
+            hs.normal.textColor = a.LevelUp ? new Color(1f, 0.86f, 0.32f) : Color.white;
+            GUI.Label(new Rect(panel.x + 10f, panel.y + 2f, panel.width - 20f, 24f),
+                head + "   ·   +" + a.Reward.Total + " XP", hs);
+
+            var det = new GUIStyle(_center) { fontSize = 12 };
+            det.normal.textColor = new Color(1f, 1f, 1f, 0.65f);
+            GUI.Label(new Rect(panel.x + 10f, panel.y + 25f, panel.width - 20f, 15f),
+                "KILLS +" + a.Reward.Kills + "   ·   DAMAGE +" + a.Reward.Damage
+                + "   ·   RESULT +" + a.Reward.Result + "   ·   BASE " + a.Reward.Base
+                + (a.Reward.Practice ? "   ·   PRACTICE ×0.75" : ""), det);
+
+            DrawXpBar(new Rect(panel.x + 10f, panel.y + 41f, panel.width - 20f, 5f),
+                Progression.XpInto(Profile.Xp), Progression.XpNeed(Profile.Xp));
+        }
+
         /// <summary>Post-match results: VICTORY / DEFEAT banner over the two
         /// team rosters with K/D/DMG columns, plus PLAY AGAIN for the host.</summary>
         private void DrawResults(float w, float h)
@@ -358,6 +449,9 @@ namespace LastRing.Unity
                 y += 18f;
             }
 
+            // Round payout sits between the banner and the restart controls.
+            DrawMatchAward(cx, h);
+
             // Host runs the next round; clients wait for the host's restart
             // (or the auto-lobby countdown).
             if (_gm.Mode == AppMode.Host)
@@ -370,7 +464,8 @@ namespace LastRing.Unity
                 GUI.Label(new Rect(0, h - 116, w, 30),
                     "Waiting for the host to start the next match…", _center);
             }
-            if (Button(new Rect(cx - 150, h - 54, 300, 46), "BACK TO LOBBY", _btn))
+            if (Button(new Rect(cx - 150, h - 54, 300, 46),
+                _gm.Solo ? "BACK TO MENU" : "BACK TO LOBBY", _btn))
                 _gm.BackToMenu();
         }
 
@@ -390,7 +485,18 @@ namespace LastRing.Unity
             float y = h * 0.16f;
             DrawPanel(new Rect(x - 14, y - 14, panelW + 28, 388), 0.55f);
 
-            GUI.Label(new Rect(x, y, panelW, 40), "SCOREBOARD", _title);
+            // _title is 72 px - far taller than this 40 px row, so the old
+            // call clipped "SCOREBOARD" into a row of bars. _h1 (34) fits.
+            GUI.Label(new Rect(x, y, panelW, 40), "SCOREBOARD", _h1);
+            if (_gm.PingMs >= 0)
+            {
+                var ns = new GUIStyle(_small) { fontSize = 15, alignment = TextAnchor.MiddleRight };
+                ns.normal.textColor = _gm.PingMs < 80 ? Accent
+                    : _gm.PingMs < 160 ? new Color(1f, 0.86f, 0.4f)
+                    : new Color(1f, 0.45f, 0.35f);
+                GUI.Label(new Rect(x, y, panelW, 40),
+                    "PING " + _gm.PingMs + " ms", ns);
+            }
             y += 46f;
 
             var col = new GUIStyle(_center);
@@ -762,6 +868,19 @@ namespace LastRing.Unity
 
             EnsureMapFree();
 
+            // Keyboard: Ctrl+Z undoes a stroke, Ctrl+Y (or Ctrl+Shift+Z)
+            // redoes it. The buttons below do the same on a phone.
+            if (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl))
+            {
+                if (Input.GetKeyDown(KeyCode.Z))
+                {
+                    if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+                        MapRedo();
+                    else MapUndoNow();
+                }
+                else if (Input.GetKeyDown(KeyCode.Y)) MapRedo();
+            }
+
             // --- grid + pieces ------------------------------------------
             var cam = Camera.main;
             float sx, sy;
@@ -794,32 +913,56 @@ namespace LastRing.Unity
             DrawPanel(_mapTopBar, 0.82f);
 
             GUI.Label(new Rect(20f, 8f, 340f, 34f), "MAP MAKER", _mapTitle);
-            GUI.Label(new Rect(20f, 42f, 460f, 26f),
-                WorldBuilder.Name(_gm.MapSel) + "   ·   " + MapLayout.Count +
-                " PIECES   ·   " +
+            GUI.Label(new Rect(20f, 42f, 520f, 26f),
+                WorldBuilder.Name(_gm.MapSel) + "   ·   " + MapLayout.Count + "/" +
+                MapLayout.MaxPieces + " PIECES   ·   " +
                 (_mapTool >= MapLayout.Palette
                     ? "ERASER"
                     : MapLayout.CountType(_mapTool) + " " + MapLayout.Name(_mapTool)),
                 _mapInfo);
 
-            float bx = w - 16f;
-            var done = new Rect(bx - 108f, 15f, 108f, 48f); bx = done.x - 8f;
-            var clear = new Rect(bx - 108f, 15f, 108f, 48f); bx = clear.x - 8f;
-            var save = new Rect(bx - 108f, 15f, 108f, 48f);
+            // Seven actions, ordered right to left: DONE, SAVE, UNDO, REDO,
+            // COPY, IMPORT, CLEAR. The GUI canvas is a fixed 1280-wide design
+            // space on every device, so this row fits portrait phones too.
+            float bw3 = Mathf.Clamp((w - 620f) / 7f, 68f, 96f);
+            float bx = w - 14f;
+            var done = new Rect(bx - bw3, 12f, bw3, 54f); bx = done.x - 6f;
+            var save = new Rect(bx - bw3, 12f, bw3, 54f); bx = save.x - 6f;
+            var undo = new Rect(bx - bw3, 12f, bw3, 54f); bx = undo.x - 6f;
+            var redo = new Rect(bx - bw3, 12f, bw3, 54f); bx = redo.x - 6f;
+            var copy = new Rect(bx - bw3, 12f, bw3, 54f); bx = copy.x - 6f;
+            var paste = new Rect(bx - bw3, 12f, bw3, 54f); bx = paste.x - 6f;
+            var clear = new Rect(bx - bw3, 12f, bw3, 54f);
 
-            if (Button(save, "SAVE", _btn))
+            if (Button(save, "SAVE", _btnMap))
             {
                 MapStore.Save((int)_gm.MapSel);
                 Flash("LAYOUT SAVED");
                 Sfx.Play("click");
             }
-            if (Button(clear, "CLEAR", _btn))
+            if (Button(undo, "UNDO", _btnMap)) MapUndoNow();
+            if (Button(redo, "REDO", _btnMap)) MapRedo();
+            if (Button(copy, "COPY", _btnMap))
             {
+                string code = MapLayout.Encode();
+                if (code.Length == 0) Flash("NOTHING TO COPY");
+                else
+                {
+                    GUIUtility.systemCopyBuffer = code;
+                    Flash("CODE COPIED · " + code.Length + " CHARS");
+                }
+                Sfx.Play("click");
+            }
+            if (Button(paste, "IMPORT", _btnMap)) MapImport();
+            if (Button(clear, "CLEAR", _btnMap))
+            {
+                MapPushUndo();
                 _gm.ClearLayout();
                 _mapPaintX = int.MinValue;
+                MapRefreshNow();
                 Flash("LAYOUT CLEARED");
             }
-            if (Button(done, "DONE", _btnBig))
+            if (Button(done, "DONE", _btnMap))
             {
                 _gm.CloseMapEditor();
                 return;
@@ -838,20 +981,22 @@ namespace LastRing.Unity
             for (int i = 0; i < MapLayout.Palette; i++)
             {
                 var r = new Rect(pad + i * (bw2 + gap), by, bw2, 50f);
-                if (Button(r, MapLayout.Name(i), _btnMode)) _mapTool = i;
-                DrawRect(new Rect(r.x + 8f, r.y + 8f, 12f, 12f),
+                if (Button(r, MapLayout.Name(i), _btnMap)) _mapTool = i;
+                // Colour chip in the top-right corner: at x+8 it sat on top of
+                // the first letter of CONTAINER/DOORWAY.
+                DrawRect(new Rect(r.xMax - 19f, r.y + 7f, 12f, 12f),
                     Rgb(MapLayout.ColorOf(i)));
                 DrawRect(new Rect(r.x + 6f, r.yMax - 7f, r.width - 12f, 4f),
                     i == _mapTool ? Accent : new Color(1f, 1f, 1f, 0.18f));
             }
 
             var er = new Rect(pad + MapLayout.Palette * (bw2 + gap), by, bw2, 50f);
-            if (Button(er, "ERASE", _btnMode)) _mapTool = MapLayout.Palette;
+            if (Button(er, "ERASE", _btnMap)) _mapTool = MapLayout.Palette;
             DrawRect(new Rect(er.x + 6f, er.yMax - 7f, er.width - 12f, 4f),
                 _mapTool >= MapLayout.Palette ? Accent : new Color(1f, 1f, 1f, 0.18f));
 
             var rot = new Rect(er.x + bw2 + gap, by, bw2, 50f);
-            if (Button(rot, "ROT " + _mapRot * 90 + "°", _btnMode))
+            if (Button(rot, "ROT " + _mapRot * 90 + "°", _btnMap))
                 _mapRot = (_mapRot + 1) & 3;
 
             GUI.Label(new Rect(pad, by + 56f, w - pad * 2f, 24f),
@@ -873,6 +1018,7 @@ namespace LastRing.Unity
             // a drag on a phone, so the live apply is throttled; the 2D overlay
             // already shows each piece the moment it is written.
             bool down = PaintDown();
+            if (!down) _mapStroke = false;   // the next press starts a new undo step
             if (_mapDirty && (!down || Time.unscaledTime >= _mapRefreshAt))
             {
                 _mapDirty = false;
@@ -924,9 +1070,33 @@ namespace LastRing.Unity
                     o.y - (wz + pd * 0.5f) * sy,
                     Mathf.Max(2f, pw * sx), Mathf.Max(2f, pd * sy));
                 var c = Rgb(MapLayout.ColorOf(p.Type));
-                DrawRect(r, new Color(c.r, c.g, c.b, 0.85f));
-                DrawRect(new Rect(r.x, r.y, r.width, 1.5f),
+                if (p.Type == 6)
+                {
+                    // Doorway: draw the two posts, not the gap, so the
+                    // editor and the minimap show where you can walk.
+                    bool along = (p.Rot & 1) == 0;
+                    float post = 0.45f;
+                    float off = (pw - post) * 0.5f;
+                    for (int s = -1; s <= 1; s += 2)
+                    {
+                        float px = wx + (along ? s * off : 0f);
+                        float pz = wz + (along ? 0f : s * off);
+                        var pr = new Rect(
+                            o.x + (px - (along ? post : pd) * 0.5f) * sx,
+                            o.y - (pz + (along ? pd : post) * 0.5f) * sy,
+                            Mathf.Max(2f, (along ? post : pd) * sx),
+                            Mathf.Max(2f, (along ? pd : post) * sy));
+                        DrawRect(new Rect(pr.x - 1f, pr.y - 1f, pr.width + 2f, pr.height + 2f),
+                            new Color(0f, 0f, 0f, 0.45f));
+                        DrawRect(pr, new Color(c.r, c.g, c.b, 0.9f));
+                    }
+                    continue;
+                }
+                // Dark outline first so a grey pillar still reads on a grey
+                // road, then the fill.
+                DrawRect(new Rect(r.x - 1f, r.y - 1f, r.width + 2f, r.height + 2f),
                     new Color(0f, 0f, 0f, 0.45f));
+                DrawRect(r, new Color(c.r, c.g, c.b, 0.9f));
             }
         }
 
@@ -1002,6 +1172,7 @@ namespace LastRing.Unity
                 _mapPinchDist = dist;
                 _mapPinchMid = mid;
                 _mapPaintX = int.MinValue;
+                _mapStroke = false;      // a pan must not merge into a paint stroke
                 return true;
             }
 
@@ -1040,9 +1211,12 @@ namespace LastRing.Unity
 
         private void ApplyCell(int cx, int cz, bool blocked)
         {
+            // Work out whether this cell would actually change anything
+            // *before* pushing an undo snapshot: tapping a blocked cell or a
+            // cell that is already blank must not create an empty undo step.
             if (_mapTool >= MapLayout.Palette)
             {
-                if (MapLayout.Erase(cx, cz) == 0) return;
+                if (!MapLayout.HasPiece(cx, cz)) return;
             }
             else
             {
@@ -1051,10 +1225,106 @@ namespace LastRing.Unity
                     Flash("THAT CELL IS ALREADY BUILT ON");
                     return;
                 }
-                MapLayout.Add(_mapTool, cx, cz, _mapRot);
+                if (MapLayout.IsFull && !MapLayout.HasPiece(cx, cz))
+                {
+                    Flash("LAYOUT FULL · " + MapLayout.MaxPieces + " PIECES");
+                    return;
+                }
             }
+
+            // A stroke is one undo step, not one cell: pushing per cell would
+            // make a 20-cell drag take 20 taps of UNDO to reverse.
+            if (!_mapStroke)
+            {
+                MapPushUndo();
+                _mapStroke = true;
+            }
+
+            if (_mapTool >= MapLayout.Palette) MapLayout.Erase(cx, cz);
+            else MapLayout.Add(_mapTool, cx, cz, _mapRot);
+
             _mapDirty = true;
             Sfx.Play("click", 0.5f);
+        }
+
+        /// <summary>Snapshot the layout before a stroke. Depth is small on
+        /// purpose: a layout is a couple of kilobytes of text and a phone
+        /// should not hold a hundred copies.</summary>
+        private void MapPushUndo()
+        {
+            _mapUndo.Add(MapLayout.Encode());
+            if (_mapUndo.Count > 16) _mapUndo.RemoveAt(0);
+            _mapRedo.Clear();
+        }
+
+        private void MapUndoNow()
+        {
+            if (_mapUndo.Count == 0)
+            {
+                Flash("NOTHING TO UNDO");
+                return;
+            }
+            _mapRedo.Add(MapLayout.Encode());
+            string s = _mapUndo[_mapUndo.Count - 1];
+            _mapUndo.RemoveAt(_mapUndo.Count - 1);
+            MapLayout.Decode(s);
+            MapRefreshNow();
+            Flash("UNDONE");
+        }
+
+        private void MapRedo()
+        {
+            if (_mapRedo.Count == 0)
+            {
+                Flash("NOTHING TO REDO");
+                return;
+            }
+            _mapUndo.Add(MapLayout.Encode());
+            string s = _mapRedo[_mapRedo.Count - 1];
+            _mapRedo.RemoveAt(_mapRedo.Count - 1);
+            MapLayout.Decode(s);
+            MapRefreshNow();
+            Flash("REDONE");
+        }
+
+        /// <summary>Import a layout from the clipboard, so a built map can be
+        /// shared over any chat app - no server, no account, no file. The code
+        /// is the same "v1;..." string the host ships in Welcome.</summary>
+        private void MapImport()
+        {
+            string code = GUIUtility.systemCopyBuffer;
+            if (string.IsNullOrEmpty(code) || !code.StartsWith("v1"))
+            {
+                Flash("CLIPBOARD HAS NO LAYOUT CODE");
+                return;
+            }
+
+            string old = MapLayout.Encode();
+            MapLayout.Decode(code.Trim());
+            if (MapLayout.Count == 0)
+            {
+                MapLayout.Decode(old);              // nothing usable: keep what was there
+                Flash("CODE NOT RECOGNISED");
+                return;
+            }
+
+            _mapUndo.Add(old);
+            if (_mapUndo.Count > 16) _mapUndo.RemoveAt(0);
+            _mapRedo.Clear();
+            MapRefreshNow();
+            Flash("IMPORTED " + MapLayout.Count + " PIECES");
+        }
+
+        /// <summary>Rebuild the live arena and persist, immediately. Used by
+        /// undo/redo/import, which must not wait for the drag throttle.</summary>
+        private void MapRefreshNow()
+        {
+            _mapDirty = false;
+            _mapPaintX = int.MinValue;
+            _mapPaintZ = int.MinValue;
+            WorldBuilder.RefreshLayout();
+            Physics.SyncTransforms();
+            MapStore.Save((int)_gm.MapSel);
         }
 
         /// <summary>Cells the arena already occupies, computed once per map.
@@ -1405,14 +1675,16 @@ namespace LastRing.Unity
                 else
                 {
                     // 4 arms + centre dot, each outlined dark so the reticle
-                    // reads against sky, walls and ground alike.
+                    // reads against sky, walls and ground alike. The gap opens
+                    // with bloom, so the reticle tells the truth about spread.
                     var dark = new Color(0f, 0f, 0f, 0.65f);
+                    float gap = 4f + Mathf.Clamp(_gm.SpreadBloom * 7f, 0f, 22f);
                     Rect[] arms =
                     {
-                        new Rect(cx - 1.5f, cy - 13f, 3f, 9f),
-                        new Rect(cx - 1.5f, cy + 4f, 3f, 9f),
-                        new Rect(cx - 13f, cy - 1.5f, 9f, 3f),
-                        new Rect(cx + 4f, cy - 1.5f, 9f, 3f),
+                        new Rect(cx - 1.5f, cy - gap - 9f, 3f, 9f),
+                        new Rect(cx - 1.5f, cy + gap, 3f, 9f),
+                        new Rect(cx - gap - 9f, cy - 1.5f, 9f, 3f),
+                        new Rect(cx + gap, cy - 1.5f, 9f, 3f),
                     };
                     foreach (var a in arms)
                         DrawRect(new Rect(a.x - 1f, a.y - 1f, a.width + 2f, a.height + 2f), dark);
@@ -1802,8 +2074,11 @@ namespace LastRing.Unity
                 GUI.Label(new Rect(hb.x, hb.y - 18, hb.width, 16), "HULL", hs);
             }
 
-            // Banner
-            if (!string.IsNullOrEmpty(_gm.BannerText) && Time.time < _gm.BannerUntil)
+            // Banner. Suppressed on the results screen: the VICTORY/DEFEAT
+            // headline there already says it, and an 84 px "ALPHA WINS!"
+            // bleeding through the scoreboard panel was unreadable.
+            if (!string.IsNullOrEmpty(_gm.BannerText) && Time.time < _gm.BannerUntil
+                && _gm.State != GameState.Finished)
             {
                 float alpha = Mathf.Clamp01((_gm.BannerUntil - Time.time) * 2f);
                 var bs = new GUIStyle(_title);
@@ -2702,9 +2977,13 @@ namespace LastRing.Unity
             _btnBig = new GUIStyle(GUI.skin.button) { fontSize = 26, fontStyle = FontStyle.Bold };
             _btnMode = new GUIStyle(GUI.skin.button) { fontSize = 15, fontStyle = FontStyle.Bold };
             _btnKit = new GUIStyle(GUI.skin.button) { fontSize = 20, fontStyle = FontStyle.Bold };
+            // Map-editor chips are short but plentiful: a smaller face with
+            // tighter padding so UNDO/REDO/IMPORT never clip inside a 94 px
+            // slot on a phone-width canvas.
+            _btnMap = new GUIStyle(GUI.skin.button) { fontSize = 17, fontStyle = FontStyle.Bold };
 
             // Dark glass buttons instead of the stock light-grey skin ones.
-            foreach (var s in new[] { _btn, _btnBig, _btnMode, _btnKit })
+            foreach (var s in new[] { _btn, _btnBig, _btnMode, _btnKit, _btnMap })
             {
                 s.normal.background = _btnBg;
                 s.normal.textColor = Color.white;
@@ -2716,6 +2995,7 @@ namespace LastRing.Unity
                 s.focused.textColor = Color.white;
                 s.padding = new RectOffset(14, 14, 8, 8);
             }
+            _btnMap.padding = new RectOffset(6, 6, 6, 6);
         }
 
         private GUIStyle BadLabel()

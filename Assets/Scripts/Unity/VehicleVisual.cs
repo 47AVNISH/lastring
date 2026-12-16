@@ -14,10 +14,17 @@ namespace LastRing.Unity
         public float Hp = Rules.VehicleHp;
 
         private Transform _tilt;          // body + cabin + wheels lean here
+        private readonly Transform[] _wheels = new Transform[4];
+        private float _wheelSpin;         // accumulated roll, degrees
+        private float _steer;             // front-wheel yaw, degrees
         private Renderer[] _all;          // every hull renderer
         private Color[] _allBase;         // ...and their pristine colours
         private float _lastSpeed;
         private float _lastYaw;
+
+        /// <summary>Radius of the box car's wheel (cylinder radius 0.5 scaled
+        /// by 0.88). Used to convert ground speed into roll.</summary>
+        private const float WheelRadius = 0.44f;
 
         private static readonly int[] Palette =
         {
@@ -115,7 +122,9 @@ namespace LastRing.Unity
                 new Vector3(0.4f, 0.2f, 0.12f), new Color(0.85f, 0.15f, 0.12f));
 
             // Wheels — cylinders laid on their side, parented to the hull so
-            // they lean with it.
+            // they lean with it. The front pair steers and all four roll with
+            // ground speed, which is what sells a car as moving on wheels
+            // rather than sliding on a sled.
             var wheelCol = new Color(0.11f, 0.11f, 0.12f);
             for (int i = 0; i < 4; i++)
             {
@@ -125,10 +134,11 @@ namespace LastRing.Unity
                 Destroy(w.GetComponent<Collider>());
                 w.name = "wheel_" + i;
                 w.transform.SetParent(_tilt, false);
-                w.transform.localPosition = new Vector3(sx, 0.44f, sz);
+                w.transform.localPosition = new Vector3(sx, WheelRadius, sz);
                 w.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
                 w.transform.localScale = new Vector3(0.88f, 0.3f, 0.88f);
                 w.GetComponent<Renderer>().sharedMaterial = Fx.Std(wheelCol);
+                _wheels[i] = w.transform;
             }
 
             // Every renderer plus its pristine colour: damage/wreck tinting
@@ -197,6 +207,26 @@ namespace LastRing.Unity
                 var want = Quaternion.Euler(pitch, 0f, roll);
                 _tilt.localRotation = Quaternion.Slerp(_tilt.localRotation, want,
                     1f - Mathf.Exp(-8f * dt));
+
+                // Wheels: all four roll with signed ground speed, the front
+                // pair steers into the turn. yawRate is deg/s and positive is
+                // a right turn, so the sign needs no flip forward - only when
+                // reversing, where the same wheel input produces the opposite
+                // heading change.
+                float circumference = 2f * Mathf.PI * WheelRadius;
+                _wheelSpin = Mathf.Repeat(
+                    _wheelSpin + speed / circumference * 360f * dt, 360f);
+                float dir = speed >= 0f ? 1f : -1f;
+                float wantSteer = Mathf.Clamp(yawRate * dir * 0.28f, -28f, 28f);
+                _steer = Mathf.Lerp(_steer, wantSteer, 1f - Mathf.Exp(-10f * dt));
+                for (int i = 0; i < _wheels.Length; i++)
+                {
+                    if (_wheels[i] == null) continue;
+                    _wheels[i].localRotation =
+                        Quaternion.Euler(0f, i < 2 ? _steer : 0f, 0f) *
+                        Quaternion.AngleAxis(_wheelSpin, Vector3.right) *
+                        Quaternion.Euler(0f, 0f, 90f);
+                }
             }
 
             if (_all == null) return;

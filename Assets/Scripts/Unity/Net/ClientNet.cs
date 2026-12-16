@@ -16,12 +16,21 @@ namespace LastRing.Unity.Net
         public bool DisconnectRequested;
         public float LastRecvTime;
         public float LastSendTime;
+        /// <summary>Set once the Hello has gone out on this connection, so a
+        /// reconnect (new ClientNet) starts its handshake again.</summary>
+        public bool HelloSent;
+        /// <summary>Time.time when the TCP connect was *started* - the
+        /// receive-timeout grace period must count from here, not from
+        /// LastRecvTime == 0, or the first frame after connecting looks like
+        /// a five-second silence and the client hangs up on its own host.</summary>
+        public float ConnectStartedAt;
 
         private volatile bool _connecting;
 
         public void Connect(string address, int port, Action<string> onFail)
         {
             _connecting = true;
+            ConnectStartedAt = Time.time;
             var thread = new Thread(() =>
             {
                 try

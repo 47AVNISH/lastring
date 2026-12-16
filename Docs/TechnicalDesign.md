@@ -49,18 +49,18 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.18)
+## 2. Current build status (v1.19)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.18` |
-| Android `versionCode` | `19` |
-| Diag revision | `r9` |
+| `bundleVersion` | `1.19` |
+| Android `versionCode` | `20` |
+| Diag revision | `r10` |
 | Protocol | `10` (v10 adds the map-maker layout to `Welcome`) |
 | APK | `Builds/Android/LastRing.apk` (~16.6 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
-| Core tests | 59/59 passing |
+| Core tests | 63/63 passing |
 | APK symbol check | 106/106 (`APK13_VERIFY_OK`) |
 
 ### 2.1 Feature inventory
@@ -74,16 +74,19 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - Gun Game: 6-step ladder, pistol kill ends the match, tier persists through death.
 - Touch controls, gamepad-free desktop controls, gyro aim, ADS with per-weapon reticles, FPP/TPP toggle, settings, locker/skins, HUD customiser, pause, results/scoreboard.
 - **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
-- **In-game map maker**: per-arena 2 m grid, six-piece palette, tap/drag placement, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
+- **In-game map maker**: per-arena 2 m grid, eight-piece palette (incl. a walk-through doorway and a thin pillar), tap/drag placement, undo/redo per stroke, clipboard share codes (`COPY`/`IMPORT`), 240-piece budget, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
+- **Progression**: per-match XP (kills, damage, result), 50 levels, ten rank bands, local profile in `PlayerPrefs`, menu badge + XP bar, itemised results payout and level-up callout; solo plays the same results screen.
+- **Gun feel**: per-weapon recoil climb plus bloom (spread growth while firing, faster recovery while aiming) and a crosshair whose gap tracks the live spread.
 - 120 Hz-ready interpolation (30 Hz snapshots + short extrapolation), FPS cap setting, MSAA/shadow quality.
+- **LAN robustness**: scoreboard ping readout (client RTT), host-enforced client timeout, lobby auto-reconnect (3 tries, 4 s apart) after a dropped connection.
 
 **Deliberately missing**
 - Online ranked, accounts, MMR, seasons.
-- Spawn/flag/vehicle placement in the map maker (cover only for now); share codes.
+- Spawn/flag/vehicle placement in the map maker (cover only for now).
 - Server-authoritative hit validation.
 - Voip, friends list, party system.
-- Reconnect after disconnect.
-- Spectator mode.
+- Mid-match reconnect with identity preservation (a live drop still ends cleanly).
+- Spectator mode, host migration.
 
 ---
 
@@ -400,6 +403,48 @@ is decoupled:
 
 ---
 
+### 5.7 Client health: ping readout and lobby auto-reconnect (v1.19)
+
+`GameManager` already pings every 2 s to keep NAT mappings alive; the sequence
+is now kept so the matching `Pong` yields a round-trip sample
+(`PingMs`, smoothed 3:1) which the scoreboard shows green < 80 ms, amber
+< 160 ms, red above. The host keeps its existing per-client timeout
+(`Rules.ClientTimeout`) and removes the player from the sim, so a phone that
+sleeps cannot stay on the field as a ghost.
+
+On a client-side drop, `TickClient` retries the *same address* up to three
+times, 4 s apart, but only while the game is in `Lobby` or `Finished`. A
+mid-match drop still ends cleanly: the host has already removed that id, and
+rejoining would create a second player with a fresh id (a ghost scoreboard
+row), so the honest behaviour is to leave. A fatal host `Error` (busy, wrong
+build) sets `_fatalError`, which suppresses retries — retrying a refusal just
+delays the message. A successful `Welcome` refreshes the three-try budget.
+
+**Three bugs this pass found and fixed** (all were invisible until host and
+client ran side by side on one PC):
+
+1. **No `Hello`.** The host creates a `PlayerState` and answers `Welcome` only
+   after `Msg.Hello`, and the client never sent one — so a join could sit
+   forever waiting for a roster the host was never asked to build. The client
+   now sends `Hello(name)` from the frame loop the moment TCP is up (never
+   from the connect thread, which must not touch Unity).
+2. **Self-inflicted timeout.** `LastRecvTime` started at 0, so the very first
+   `TickClient` compared `Time.time` (minutes into a session) against
+   `ClientTimeout` (6 s) and hung up on its own host before `Welcome` landed.
+   The grace window now starts at `ConnectStartedAt` / the `Hello` send.
+3. **Empty client scoreboard.** `DrawScoreboard` reads `Sim.Players`, which on
+   a client is not stepped and was never filled, so TAB showed team headings
+   over nothing; its "SCOREBOARD" title also used the 72 px `_title` in a
+   40 px row and rendered as a row of bars. `Welcome` and `PlayerJoined` now
+   mirror the roster into `Sim.Players` (id/name/team only) and the title
+   uses `_h1`.
+
+`Application.runInBackground` is on, so a PC rig can keep the client window
+ticking (and reconnecting) while the host window has focus. The diag log now
+falls back to `lastring_diag_<ticks>.log` when a second instance owns the
+usual name, and writes `NOTE` lines for join/welcome/drop/reconnect/refusal —
+LAN bugs are almost always "who dropped whom, and when".
+
 ## 6. Presentation layer (`Assets/Scripts/Unity`)
 
 ### 6.1 Bootstrap (`GameBootstrap.cs`, `Assets/Editor/SceneBuilder.cs`)
@@ -452,6 +497,17 @@ Pipeline:
 **The seeded contract:** every random draw happens in a fixed order from `MapSeed`. `Style` counts are part of that order. If you insert a new random call before existing ones, the whole map changes and both peers still agree — but hand-tuned positions (flags, stations, vehicles) may break. Add polish **after** gameplay structures, or use a separate `Prng` stream.
 
 **Collision contract:** `AddObstacle(x, z, w, d, top)` pushes both a minimap `Rect` and a `MatchSim.Solid`. If a visual model is bigger than its solid, players will clip visually or shoot through invisible walls. Keep them in sync.
+
+**Perimeter and horizon (v1.19):** the 7 m border wall used to read as one flat
+dark plane in shadow, so each side now carries a plinth, two reveal bands and
+pilasters every 12 m as **decals** (colliders destroyed) while the original
+four AABBs remain the whole wall for the sim. The outfield changed from one
+ring of large spheres (isolated "eggs" that fog washed out) to two staggered
+rings — 22 far domes (30–70 m tall, 180–340 m out) and 15 nearer hills
+(14–34 m tall, 70–150 m out) with darker tints — so the ridge reads as
+continuous terrain at every yaw. The draw count changed (26 → 22 + 15), but
+these are dressing draws made after gameplay structures inside the dressing
+stream, so they cannot move a building, crate or spawn.
 
 ### 6.6 `HUD.cs` (~2100 lines) — IMGUI UI
 
@@ -528,15 +584,24 @@ one authority, one snapshot format and one set of rules.
 struct Piece { byte Type; sbyte X, Z; byte Rot; }   // rot = quarter turns
 ```
 
-Six palette entries (indices are serialised, never reorder): 0 wall, 1 crate,
-2 container, 3 low wall, 4 tower, 5 barrier. `MapLayout.Extent(type, rot)`
+Eight palette entries (indices are serialised, never reorder): 0 wall, 1 crate,
+2 container, 3 low wall, 4 tower, 5 barrier, 6 doorway, 7 pillar. 6 and 7 were
+appended after v1.18 shipped, so older saved layouts still decode (and older
+builds simply dropped the unknown types). `MapLayout.Extent(type, rot)`
 is the single source of truth for footprint and height: the editor swatch,
 the placed mesh and the `MatchSim.Solid` all read it, so a wall can never be
 wider than the thing bullets stop on.
 
+The **doorway** is the one piece that is not a single AABB: it registers one
+solid per gatepost with a 1.1 m gap between them, and its minimap/overlay
+drawing shows the two posts rather than the gap, so the sim, bullets and the
+top-down view agree that a player can walk through it.
+
 **Encoding.** `"v1;t,x,z,r;…"` – a 60-piece layout is ~600 bytes and travels in
 `Welcome` as a normal string. `Decode` is deliberately tolerant: a malformed
-row is dropped, not thrown, because the payload arrives mid-join.
+row is dropped, not thrown, because the payload arrives mid-join, and it stops
+at `MaxPieces` so a shared code cannot smuggle a match-killing solid count past
+the editor.
 
 **Apply order (the invariant).** `WorldBuilder.Build` runs the seeded
 procedural pass exactly as before, batches it, and only then calls
@@ -562,6 +627,17 @@ fingers pan and pinch, right-drag + wheel do the same on desktop. Live
 re-application is throttled to 0.3 s during a drag so a phone does not rebuild
 the arena on every cell touched; the 2D overlay updates instantly.
 
+**Editing tools (v1.19).** A stroke – from finger-down to finger-up – is one
+undo step, held as a snapshot of the encoded layout in `_mapUndo` (16 deep,
+`_mapRedo` cleared on a new edit); `UNDO`/`REDO` buttons plus Ctrl+Z / Ctrl+Y
+on desktop replay them, and a pinch or pan ends the stroke so a camera move
+cannot merge two separate paints. `COPY` puts the layout code on the system
+clipboard and `IMPORT` reads one back; an unrecognised code restores the old
+layout rather than wiping it. The **240-piece budget** (`MapLayout.MaxPieces`)
+is enforced in `Add` (replace is still allowed at the cap) and shown as
+`count/240` in the title bar; the budget exists because `Solids` is scanned
+linearly by movement, bullets and bots every tick.
+
 **Persistence.** `MapStore` keeps one text layout per arena
 (`PlayerPrefs "mml.<mapId>"` plus `mml.on`). The host sends its layout in
 `Welcome`; a client decodes it, sets `MapLayout.Enabled` from whether the
@@ -575,6 +651,36 @@ keep a layout in the low hundreds; the editor shows the live count.
 **How to add a piece type:** append to `Name`, `ColorOf` and `Extent` (never
 insert), add a case in `WorldBuilder.BuildPiece`, bump `Palette`, and add an
 extent assertion to the map-layout tests.
+
+### 6.11 Progression (`Core/Progression.cs`, `Unity/Profile.cs`, HUD)
+
+Progression is local by design: no account, no server, no purchases, just a
+PlayerPrefs record of play. `Progression` is pure C# (and tested):
+
+* `Step(level) = 50 + 18·(level−1)` XP to advance, 0 at `MaxLevel = 50`;
+  `TotalFor(level)` is its running sum, `LevelAt(xp)` inverts it, and
+  `XpInto`/`XpNeed` drive the bar.
+* Ten rank bands: Recruit 1–5, Private 6–10, Corporal 11–15, Sergeant 16–20,
+  Lieutenant 21–25, Captain 26–30, Major 31–35, Colonel 36–40, Commander
+  41–45, Warlord 46–49, Legend at 50.
+* `MatchXp(kills, damage, win/draw, practice)` itemises base 50, 12/kill
+  (≤ 40 kills), damage/120 (≤ 120), result 20/25/60, then applies a 0.75
+  practice multiplier. The kill and damage caps stop one lopsided round from
+  skipping the curve.
+
+`Profile` owns the persisted keys (`pr.xp`, `pr.matches`, `pr.wins`,
+`pr.kills`, `pr.deaths`), clamps a corrupt negative total, and exposes
+`LastAward` for the results screen (XP before/after, level before/after,
+whether it levelled). `GameManager.TickProgress` banks the award **once** per
+match from the game loop — armed again when the state returns to Playing or
+Countdown — so opening the results screen cannot double-award, and a client
+banks its own scoreboard row rather than the host's.
+
+The menu draws a level badge, rank, `into / need XP` and match count plus an
+amber XP bar; `DrawResults` adds the payout strip (level, `+XP`, the itemised
+parts and the bar) and colours the line gold on a level-up. Solo matches now
+show this results screen as well, with PLAY AGAIN restarting practice through
+the same `PlayAgain` handshake the host uses.
 
 ## 7. Art pipeline
 
@@ -839,12 +945,15 @@ Windows and Android builds are driven by the temp scripts `build_c2.ps1` and `bu
 
 ### 9.3 Diagnostics (`lastring_diag.log`)
 
-Written next to the executable. Two header lines, then 0.1 s rows:
+Written next to the executable. Two header lines, then 0.1 s rows. If a second
+instance on the same PC already holds the file (host + client on one machine),
+the newcomer writes `lastring_diag_<ticks>.log` beside it instead of going
+silent.
 
 ```
-# rev=r8 v1.13 cols=612 phys=0 err=none
+# rev=r10 v1.19 cols=612 phys=0 err=none
 # scr=1920x1080 sa=0,0,1920,1080 sc=1.50 g=1280x720 so=0,0 touch=0 gyro=0 gyros=False gy=0 inv=False gyr=0/0 mode=3 map=2 fps=60 hz=60 hudc=1 huds=1
-12.3 rev=r8 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 x=-42.1 z=-2.9 Host Playing
+12.3 rev=r10 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 rc=0.0 dp=15 bl=12 ml=4 lv=3 xp=164 ping=-1 bs=0 bt=2 x=-42.1 z=-2.9 Host Playing
 ```
 
 - `rev` → build fingerprint. **Always ask for this line, not "which build".**
@@ -852,6 +961,7 @@ Written next to the executable. Two header lines, then 0.1 s rows:
 - `err` → build exception message, if any.
 - `sc`/`g`/`so` → screen scale and safe-area origin; if these disagree, taps miss.
 - `mm` → current mode (0 BR, 1 TDM, 2 Dom, 3 Gun Game); `map`; `dm` → domination score; `gt` → gun tier.
+- `ml` → map-maker pieces applied to the arena; `lv`/`xp` → the local profile; `ping` → client round-trip in ms (`-1` on the host or before the first Pong).
 - `gyr` → applied gyro yaw/pitch; `gyros` → sensor availability.
 - `hz` → display refresh; `fps` → measured.
 
@@ -962,9 +1072,11 @@ Menu coordinates (GUI units at 1280×720): mode row 1 `y≈297`, mode row 2 `y�
 
 ### 12.3 In-game map creator ("Forge") – the PUBGM World of Wonder analogue
 
-**Status: Phase 1 shipped in v1.18** (see §6.10): per-arena 2 m grid, six
-cover pieces, tap/drag/pinch editor, autosave, layout carried in `Welcome`.
-The rest of this section is the plan for the phases after that.
+**Status: Phase 1 + 2 shipped** (see §6.10): per-arena 2 m grid, **eight**
+cover pieces (including a walk-through doorway and thin pillar), tap/drag/pinch
+editor, per-stroke undo/redo, clipboard share codes, a 240-piece budget,
+autosave, and the layout carried in `Welcome`. The rest of this section is the
+plan for the phases after that.
 
 **Why it is feasible here:** maps are already data, not scenes. `WorldBuilder` is a deterministic function of `(MapId, seed)`. A custom map is just a *layout* the host validates and everyone rebuilds locally.
 

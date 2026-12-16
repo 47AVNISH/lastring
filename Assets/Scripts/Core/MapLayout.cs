@@ -23,8 +23,17 @@ namespace LastRing.Core
         /// arena and away from the outfield.</summary>
         public const int Radius = 28;
 
-        /// <summary>Palette size. Indices are stable: they are serialised.</summary>
-        public const int Palette = 6;
+        /// <summary>Palette size. Indices are stable: they are serialised.
+        /// 6 and 7 were appended after v1.18 shipped, so old layouts still
+        /// load (and old builds simply dropped the unknown types).</summary>
+        public const int Palette = 8;
+
+        /// <summary>Hard ceiling on stored pieces. `Solids` is scanned
+        /// linearly by movement, bullets and bots, so a layout has to stay in
+        /// the low hundreds to keep an 8-player match at 50 Hz on a phone.
+        /// The editor shows the count against this and refuses the extra
+        /// piece; a decoded share code is truncated to it as well.</summary>
+        public const int MaxPieces = 240;
 
         public struct Piece
         {
@@ -49,7 +58,9 @@ namespace LastRing.Core
                 case 2: return "CONTAINER";
                 case 3: return "LOW WALL";
                 case 4: return "TOWER";
-                default: return "BARRIER";
+                case 5: return "BARRIER";
+                case 6: return "DOORWAY";
+                default: return "PILLAR";
             }
         }
 
@@ -64,7 +75,9 @@ namespace LastRing.Core
                 case 2: return 0x3E6B7A;   // shipping container
                 case 3: return 0xB0A48A;   // sandbag low wall
                 case 4: return 0x7C838B;   // scaffold tower
-                default: return 0xC0662A;  // plastic barrier
+                case 5: return 0xC0662A;   // plastic barrier
+                case 6: return 0x8D939A;   // doorway wall
+                default: return 0x74797F;  // concrete pillar
             }
         }
 
@@ -82,7 +95,9 @@ namespace LastRing.Core
                 case 2: bw = 2.00f; bd = 1.90f; bh = 2.60f; break;  // CONTAINER
                 case 3: bw = 2.00f; bd = 0.46f; bh = 1.15f; break;  // LOW WALL
                 case 4: bw = 1.70f; bd = 1.70f; bh = 3.40f; break;  // TOWER
-                default: bw = 2.00f; bd = 0.72f; bh = 1.40f; break; // BARRIER
+                case 5: bw = 2.00f; bd = 0.72f; bh = 1.40f; break;  // BARRIER
+                case 6: bw = 2.00f; bd = 0.44f; bh = 2.60f; break;  // DOORWAY
+                default: bw = 0.62f; bd = 0.62f; bh = 3.60f; break; // PILLAR
             }
 
             if ((rot & 1) != 0) { w = bd; d = bw; }
@@ -110,13 +125,20 @@ namespace LastRing.Core
             return n;
         }
 
-        /// <summary>Place (or replace) the piece occupying a cell.</summary>
+        /// <summary>Place (or replace) the piece occupying a cell. Replacing
+        /// is always allowed (it does not grow the list); adding past
+        /// <see cref="MaxPieces"/> is ignored, and <see cref="IsFull"/> lets
+        /// the editor say why.</summary>
         public static void Add(int type, int x, int z, int rot)
         {
             if (x < -Radius || x > Radius || z < -Radius || z > Radius) return;
             if (type < 0 || type >= Palette) return;
 
+            int before = List.Count;
             Erase(x, z);
+            // Erase can only shrink; anything at the cap now would be new.
+            if (before >= MaxPieces && List.Count == before) return;
+
             List.Add(new Piece
             {
                 Type = (byte)type,
@@ -124,6 +146,18 @@ namespace LastRing.Core
                 Z = (sbyte)z,
                 Rot = (byte)(((rot % 4) + 4) % 4),
             });
+        }
+
+        /// <summary>True when the layout has hit <see cref="MaxPieces"/>.</summary>
+        public static bool IsFull => List.Count >= MaxPieces;
+
+        /// <summary>Whether a cell already holds a piece. The editor uses it to
+        /// allow replacing a piece at the cap while refusing new ones.</summary>
+        public static bool HasPiece(int x, int z)
+        {
+            for (int i = 0; i < List.Count; i++)
+                if (List[i].X == x && List[i].Z == z) return true;
+            return false;
         }
 
         /// <summary>Remove whatever occupies a cell. Returns the removed count
@@ -163,7 +197,9 @@ namespace LastRing.Core
 
         /// <summary>Parse a layout produced by <see cref="Encode"/>. Tolerance
         /// is deliberate: a malformed or truncated payload yields a smaller
-        /// layout rather than an exception in the middle of a join.</summary>
+        /// layout rather than an exception in the middle of a join, and
+        /// anything past <see cref="MaxPieces"/> is dropped so a shared code
+        /// cannot smuggle a match-killing solid count past the editor.</summary>
         public static void Decode(string s)
         {
             List.Clear();
@@ -172,7 +208,7 @@ namespace LastRing.Core
             var parts = s.Split(';');
             if (parts.Length == 0 || parts[0] != "v1") return;
 
-            for (int i = 1; i < parts.Length; i++)
+            for (int i = 1; i < parts.Length && List.Count < MaxPieces; i++)
             {
                 var f = parts[i].Split(',');
                 if (f.Length != 4) continue;

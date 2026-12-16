@@ -78,6 +78,10 @@ namespace LastRing.Tests
             Run("Map layout: bounds, type and rotation guard", TestMapLayoutGuards);
             Run("Map layout: rotated extents", TestMapLayoutExtent);
             Run("Map layout: tolerant decode", TestMapLayoutTolerance);
+            Run("Map layout: piece budget and truncation", TestMapLayoutBudget);
+            Run("Progression: level boundaries", TestProgressionLevels);
+            Run("Progression: match payout", TestProgressionPayout);
+            Run("Progression: rank bands", TestProgressionRanks);
 
             Console.WriteLine();
             Console.WriteLine(_failed == 0
@@ -926,6 +930,23 @@ namespace LastRing.Tests
             float hp = b.Hp;
             m.ApplyHit(a, b.Id, 5f, false);
             AssertNear(hp - Weapons.Shotgun.Damage, b.Hp, 0.01f, "shotgun pellet dmg");
+
+            // A modded client can claim any pellet count or distance, so the
+            // host clamps both to the gun it actually handed out: 40 pellets
+            // must land exactly like the shotgun's real 8.
+            b.Hp = Rules.PlayerMaxHp;
+            hp = b.Hp;
+            m.ApplyHit(a, b.Id, 5f, false, 40);
+            AssertNear(hp - Weapons.Shotgun.Damage * Weapons.Shotgun.Pellets, b.Hp, 0.01f,
+                "pellets clamped to the held gun");
+
+            // Zero pellets and a negative distance fall back to the minimums
+            // instead of healing the target or rolling damage back.
+            b.Hp = Rules.PlayerMaxHp;
+            hp = b.Hp;
+            m.ApplyHit(a, b.Id, -20f, false, 0);
+            AssertNear(hp - Weapons.Shotgun.Damage, b.Hp, 0.01f,
+                "one pellet, zero distance");
 
             // Headshot doubles (top the victim up first — a lethal hit would
             // knock down instead of applying plain damage).
@@ -2475,6 +2496,141 @@ namespace LastRing.Tests
             AssertEq((byte)3, MapLayout.List[1].Type, "last good row");
             AssertEq((byte)0, MapLayout.List[1].Rot, "rotation masked");
             MapLayout.Clear();
+        }
+
+        private static void TestMapLayoutBudget()
+        {
+            MapLayout.Clear();
+
+            // Fill the ring row by row; the cap must refuse the overflow but
+            // still accept a replace on a cell that is already occupied.
+            int cell = 0;
+            while (!MapLayout.IsFull)
+            {
+                int cx = cell % (MapLayout.Radius * 2 + 1) - MapLayout.Radius;
+                int cz = cell / (MapLayout.Radius * 2 + 1) - MapLayout.Radius;
+                cell++;
+                if (cz > MapLayout.Radius) break;
+                MapLayout.Add(0, cx, cz, 0);
+            }
+            AssertEq(MapLayout.MaxPieces, MapLayout.Count, "capped at MaxPieces");
+            Assert(MapLayout.IsFull, "IsFull reports the cap");
+
+            MapLayout.Add(1, 20, 20, 0);
+            AssertEq(MapLayout.MaxPieces, MapLayout.Count, "adding past the cap is refused");
+            AssertEq(0, MapLayout.CountType(1), "refused piece was not stored");
+
+            var first = MapLayout.List[0];
+            MapLayout.Add(2, first.X, first.Z, 0);       // replace an existing cell
+            AssertEq(MapLayout.MaxPieces, MapLayout.Count, "replace still allowed at the cap");
+            AssertEq(1, MapLayout.CountType(2), "replace took effect at the cap");
+            Assert(!MapLayout.HasPiece(20, 20), "the refused cell stayed empty");
+
+            // A shared code cannot smuggle in a bigger layout than the editor
+            // allows: decode truncates instead of trusting the payload.
+            var many = new System.Text.StringBuilder("v1");
+            for (int i = 0; i <= MapLayout.MaxPieces + 50; i++)
+                many.Append(';').Append("0,0,0,0");
+            MapLayout.Decode(many.ToString());
+            AssertEq(MapLayout.MaxPieces, MapLayout.Count, "decode truncates to the cap");
+
+            // Round-trip of a full-size layout stays small enough for one
+            // welcome string (worst case: every coordinate is two digits).
+            string full = MapLayout.Encode();
+            Assert(full.Length < 4096, "full layout fits one welcome string");
+            MapLayout.Clear();
+        }
+
+        /* ---------------- progression ---------------- */
+
+        private static void TestProgressionLevels()
+        {
+            // Level 1 is the floor and owns the first band.
+            AssertEq(1, Progression.LevelAt(0), "0 xp is level 1");
+            AssertEq(1, Progression.LevelAt(Progression.Step(1) - 1), "one short of level 2");
+            AssertEq(2, Progression.LevelAt(Progression.Step(1)), "exact step reaches level 2");
+
+            // TotalFor and LevelAt must agree at every boundary.
+            for (int l = 1; l <= Progression.MaxLevel; l++)
+            {
+                int need = Progression.TotalFor(l);
+                AssertEq(l, Progression.LevelAt(need), "reaches level " + l);
+                if (l > 1)
+                    AssertEq(l - 1, Progression.LevelAt(need - 1), "one short of level " + l);
+            }
+
+            // The cap holds no matter how much XP arrives.
+            AssertEq(Progression.MaxLevel,
+                Progression.LevelAt(Progression.TotalFor(Progression.MaxLevel) + 999999),
+                "levels stop at the cap");
+            AssertEq(0, Progression.XpNeed(int.MaxValue), "no bar at the cap");
+            AssertEq(0, Progression.Step(Progression.MaxLevel), "no step at the cap");
+
+            // Into/need are the progress bar: never more than the band.
+            int xp = Progression.TotalFor(10) + 7;
+            AssertEq(10, Progression.LevelAt(xp), "level 10");
+            AssertEq(7, Progression.XpInto(xp), "7 xp into the band");
+            AssertEq(Progression.Step(10), Progression.XpNeed(xp), "band size is the step");
+            AssertEq(0, Progression.XpInto(-50), "negative xp clamps");
+        }
+
+        private static void TestProgressionPayout()
+        {
+            var loss = Progression.MatchXp(0, 0f, false, false, false);
+            var win = Progression.MatchXp(0, 0f, true, false, false);
+            AssertEq(20, loss.Result, "loss result bonus");
+            AssertEq(60, win.Result, "win result bonus");
+            Assert(win.Total > loss.Total, "winning is worth more");
+
+            var good = Progression.MatchXp(10, 1200f, true, false, false);
+            var bad = Progression.MatchXp(2, 200f, true, false, false);
+            Assert(good.Total > bad.Total, "kills and damage pay");
+
+            // Same round in practice is worth less than in a hosted match,
+            // so levelling in solo cannot outpace real LAN play.
+            var practice = Progression.MatchXp(10, 1200f, true, false, true);
+            Assert(practice.Total < good.Total, "practice pays less");
+            Assert(practice.Total > 0, "practice still pays something");
+            Assert(practice.Practice, "practice payout is flagged for the UI");
+            Assert(!good.Practice, "hosted payout is not flagged");
+
+            // A lopsided round is capped: 100 kills and 100k damage must not
+            // skip the whole curve.
+            var cheese = Progression.MatchXp(100, 100000f, true, false, false);
+            Assert(cheese.Total <= 50 + 40 * 12 + 120 + 60,
+                "kill/damage payout is capped");
+
+            var draw = Progression.MatchXp(0, 0f, false, true, false);
+            AssertEq(25, draw.Result, "draw bonus");
+
+            // Total is the sum of the itemised parts (times the practice
+            // multiplier, which is 1 here).
+            AssertEq(good.Base + good.Kills + good.Damage + good.Result, good.Total,
+                "payout is itemised");
+        }
+
+        private static void TestProgressionRanks()
+        {
+            AssertEq("RECRUIT", Progression.RankName(1), "rank at level 1");
+            AssertEq("RECRUIT", Progression.RankName(-3), "rank clamps below 1");
+            AssertEq("LEGEND", Progression.RankName(Progression.MaxLevel), "rank at the cap");
+
+            // Every band starts exactly where the previous one ends, and no
+            // two levels share a title by accident.
+            string prev = null;
+            int changes = 0;
+            for (int l = 1; l <= Progression.MaxLevel; l++)
+            {
+                string r = Progression.RankName(l);
+                Assert(r != null && r.Length > 0, "rank name is set at " + l);
+                if (prev != null && r != prev) changes++;
+                prev = r;
+            }
+            Assert(changes >= 8, "ranks progress through the bands");
+
+            AssertEq("SERGEANT", Progression.RankName(16), "sergeant at 16");
+            AssertEq("LIEUTENANT", Progression.RankName(21), "lieutenant at 21");
+            AssertEq("COLONEL", Progression.RankName(36), "colonel at 36");
         }
 
         private static (Msg type, byte[] payload) OneMessage(byte[] framed)

@@ -222,8 +222,10 @@ namespace LastRing.Unity
 
             // Border walls (with a darker cap so the rim reads against the sky).
             float wallH = 7f, wallT = 2f, span = half * 2f + wallT * 2f;
-            var wallCol = ColorFrom(0x545B66);
-            var capCol = ColorFrom(0x3E444C);
+            var wallCol = ColorFrom(0x6C7481);
+            var capCol = ColorFrom(0x464D57);
+            var skirtCol = ColorFrom(0x565D68);
+            var revealCol = ColorFrom(0x7E8794);
             AddObstacle(0f, half + 1f, span, wallT, wallH);
             Make(PrimitiveType.Cube, "wall_n", new Vector3(0f, wallH * 0.5f, half + 1f),
                 new Vector3(span, wallH, wallT), wallCol, Quaternion.identity);
@@ -245,6 +247,53 @@ namespace LastRing.Unity
                 new Vector3(wallT + 0.3f, 0.3f, span), capCol, Quaternion.identity);
             Make(PrimitiveType.Cube, "cap_w", new Vector3(-half - 1f, wallH + 0.15f, 0f),
                 new Vector3(wallT + 0.3f, 0.3f, span), capCol, Quaternion.identity);
+
+            // Wall relief. A 7 m plane of one flat colour reads as a black
+            // void once you are close and it is in shadow; a plinth, two
+            // reveals and pilasters every 12 m give it scale and a repeated
+            // rhythm without touching collision. Everything here is a decal:
+            // the four AABBs above are still the whole wall as far as the sim
+            // and bullets are concerned.
+            for (int side = 0; side < 4; side++)
+            {
+                bool alongX = side < 2;                 // north/south run along X
+                float sign = (side & 1) == 0 ? 1f : -1f;
+                float face = sign * half;               // inner face coordinate
+
+                // Full-length pieces: plinth + two reveals, floating 5 cm
+                // proud of the wall so they never z-fight with it.
+                var length = alongX ? new Vector3(span, 1f, 1f)
+                                    : new Vector3(1f, 1f, span);
+                var pos = alongX ? new Vector3(0f, 0f, face - sign * 0.05f)
+                                 : new Vector3(face - sign * 0.05f, 0f, 0f);
+
+                void Band(float y, float hgt, float thick, Color c)
+                {
+                    var p = pos + Vector3.up * y;
+                    var s = length;
+                    if (alongX) { s.y = hgt; s.z = thick; }
+                    else { s.y = hgt; s.x = thick; }
+                    MakeDecal(PrimitiveType.Cube, "wall_band", p, s, c,
+                        Quaternion.identity);
+                }
+
+                Band(0.45f, 0.9f, 0.20f, skirtCol);          // plinth
+                Band(2.60f, 0.14f, 0.10f, revealCol);        // lower reveal
+                Band(5.10f, 0.14f, 0.10f, revealCol);        // upper reveal
+
+                // Pilasters: a bay every 12 m, proud of the face.
+                for (float t = -half + 6f; t <= half - 6f; t += 12f)
+                {
+                    var p = pos + Vector3.up * (wallH * 0.5f);
+                    var s = alongX ? new Vector3(0.7f, wallH, 0.5f)
+                                   : new Vector3(0.5f, wallH, 0.7f);
+                    if (alongX) p.z = face - sign * 0.15f;
+                    else p.x = face - sign * 0.15f;
+                    if (alongX) p.x = t; else p.z = t;
+                    MakeDecal(PrimitiveType.Cube, "wall_pilaster", p, s,
+                        capCol, Quaternion.identity, 0.12f);
+                }
+            }
 
             BuildCenter(st, rng);
 
@@ -355,18 +404,37 @@ namespace LastRing.Unity
                 new Vector3(half * 2f + 900f, 1f, half * 2f + 900f),
                 ColorFrom(0x46603B), Quaternion.identity, 0.05f);
 
-            for (int i = 0; i < 26; i++)
+            // Horizon: two staggered rings of low domes, not one. A single
+            // ring of big spheres read as isolated eggs floating over the
+            // haze; overlapping a nearer, smaller ring against a farther,
+            // darker one gives a continuous ridge line at every angle, and
+            // the darker tint survives the fog instead of blowing out white.
+            for (int i = 0; i < 22; i++)
             {
-                float ang = rng.Range(0f, 360f);
-                float dist = half + rng.Range(150f, 330f);
-                float w = rng.Range(70f, 170f);
-                float hgt = rng.Range(26f, 68f);
+                float ang = i * (360f / 22f) + rng.Range(-9f, 9f);
+                float dist = half + rng.Range(180f, 340f);
+                float w = rng.Range(85f, 185f);
+                float hgt = rng.Range(30f, 70f);
                 var dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
-                MakeDecal(PrimitiveType.Sphere, "mountain_" + i,
+                MakeDecal(PrimitiveType.Sphere, "mountain_far_" + i,
+                    new Vector3(dir.x * dist, hgt * 0.20f, dir.z * dist),
+                    new Vector3(w, hgt, w * rng.Range(0.75f, 1.35f)),
+                    ColorFrom(0x49535F + rng.Range(0, 3) * 0x05070A),
+                    Quaternion.Euler(0f, ang + 90f, 0f), 0.04f);
+            }
+
+            for (int i = 0; i < 15; i++)
+            {
+                float ang = i * (360f / 15f) + 12f + rng.Range(-8f, 8f);
+                float dist = half + rng.Range(70f, 150f);
+                float w = rng.Range(42f, 95f);
+                float hgt = rng.Range(14f, 34f);
+                var dir = Quaternion.Euler(0f, ang, 0f) * Vector3.forward;
+                MakeDecal(PrimitiveType.Sphere, "hill_" + i,
                     new Vector3(dir.x * dist, hgt * 0.22f, dir.z * dist),
-                    new Vector3(w, hgt, w * rng.Range(0.7f, 1.4f)),
-                    ColorFrom(0x59636E + rng.Range(0, 3) * 0x070809),
-                    Quaternion.Euler(0f, rng.Range(0f, 360f), 0f), 0.1f);
+                    new Vector3(w, hgt, w * rng.Range(0.8f, 1.3f)),
+                    ColorFrom(0x59646F + rng.Range(0, 3) * 0x05070A),
+                    Quaternion.Euler(0f, ang + 90f, 0f), 0.04f);
             }
 
             // No procedural cloud spheres: at the sizes needed to read as
@@ -715,7 +783,7 @@ namespace LastRing.Unity
                         new Vector3(w * 1.12f, 0.12f, d * 1.12f), dark);
                     break;
 
-                default:  // jersey barrier: wide foot, tapered body, stripe
+                case 5:  // jersey barrier: wide foot, tapered body, stripe
                     PiecePart("mm_jersey_foot", b, rot, new Vector3(0f, 0.17f, 0f),
                         new Vector3(w, 0.34f, d * 1.18f), dark);
                     PiecePart("mm_jersey", b, rot,
@@ -725,9 +793,43 @@ namespace LastRing.Unity
                         new Vector3(w * 1.01f, 0.16f, d * 0.78f),
                         ColorFrom(0xD8D5CC));
                     break;
+
+                case 6:  // doorway: two gateposts with a 1.1 m gap the player fits
+                {
+                    float post = 0.45f;
+                    float off = (w - post) * 0.5f;
+                    bool along = (p.Rot & 1) == 0;   // posts spread along world X
+                    foreach (float s in new[] { -1f, 1f })
+                    {
+                        PiecePart("mm_gatepost", b, rot,
+                            new Vector3(s * off, h * 0.5f, 0f),
+                            new Vector3(post, h, d), col);
+                        PiecePart("mm_gatepost_cap", b, rot,
+                            new Vector3(s * off, h + 0.05f, 0f),
+                            new Vector3(post + 0.10f, 0.12f, d + 0.10f), dark);
+
+                        // One AABB per post: the sim sees a real gap between
+                        // them instead of a two-metre slab.
+                        var wp = rot * new Vector3(s * off, 0f, 0f);
+                        AddObstacle(x + wp.x, z + wp.z,
+                            along ? post : d, along ? d : post, h);
+                    }
+                    break;
+                }
+
+                case 7:  // pillar: base, shaft, cap - a thin full-height sight break
+                    PiecePart("mm_pillar_base", b, rot, new Vector3(0f, 0.15f, 0f),
+                        new Vector3(w * 1.16f, 0.30f, d * 1.16f), dark);
+                    PiecePart("mm_pillar", b, rot, new Vector3(0f, h * 0.5f, 0f),
+                        new Vector3(w, h, d), col, 0.45f);
+                    PiecePart("mm_pillar_cap", b, rot, new Vector3(0f, h + 0.06f, 0f),
+                        new Vector3(w * 1.24f, 0.12f, d * 1.24f), dark);
+                    break;
             }
 
-            AddObstacle(x, z, w, d, h);
+            // A doorway already registered its two posts; every other piece is
+            // one solid footprint.
+            if (p.Type != 6) AddObstacle(x, z, w, d, h);
             LayoutPieces++;
         }
 

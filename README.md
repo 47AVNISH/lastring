@@ -171,17 +171,37 @@ exist **only** in solo - a hosted LAN match is always humans only.
   Earth-fixed frame, so screen orientation and walking do not drift the view.
 * **In-game map maker**: **MAP MAKER** on the main menu opens a top-down
   orthographic view of the selected arena with a 2 m grid. Pick a piece from
-  the palette (wall, crate, container, low wall, tower, barrier), tap a cell
-  to place, drag to paint a line, two-finger drag to pan and pinch to zoom
-  (scroll + right-drag on desktop). Pieces go down *after* the procedural map,
-  so nothing moves - they only add cover, and the editor refuses cells the
-  arena already occupies. The layout saves per arena and travels to every
-  joining client in the handshake, so all eight players fight over the same
-  hand-built cover.
+  the palette (wall, crate, container, low wall, tower, barrier, doorway,
+  pillar), tap a cell to place, drag to paint a line, two-finger drag to pan
+  and pinch to zoom (scroll + right-drag on desktop). Pieces go down *after*
+  the procedural map, so nothing moves - they only add cover, and the editor
+  refuses cells the arena already occupies. A layout is capped at 240 pieces
+  (the editor counts up to it), **UNDO/REDO** steps a whole stroke at a time
+  (Ctrl+Z / Ctrl+Y on desktop), and **COPY/IMPORT** move a layout through the
+  clipboard as the same `v1;…` code the host ships to clients - so a built map
+  can be shared over any chat app with no server and no account. The layout
+  saves per arena and travels to every joining client in the handshake, so all
+  eight players fight over the same hand-built cover.
+* **Progression**: every finished match pays XP for kills, damage and the
+  result (practice pays 75 %), stored locally in `PlayerPrefs`. Levels run to
+  50 with rank bands (**Recruit → Private → … → Colonel → Warlord → Legend**),
+  the menu shows a level badge, rank, XP bar and match count, and the results
+  screen itemises the payout and calls out a level-up. Solo now shows that
+  results screen too, with PLAY AGAIN wired to the practice round.
+* **Gun feel**: sustained fire opens the cone (bloom) on top of the per-weapon
+  spread, aimed fire grows it at a third of the rate and recovers faster, and
+  the crosshair gap tracks the live spread so the reticle never lies. Recoil
+  keeps its weapon-specific climb with a little alternating sway.
 * **120 Hz-ready rendering**: the host still simulates at 50 Hz and streams
   30 Hz snapshots, but remote bodies replay stamped poses on a render clock,
   so a 120 Hz phone draws smooth motion instead of 30 Hz stepping - no extra
   bandwidth.
+* **LAN robustness**: the scoreboard shows live round-trip ping (green under
+  80 ms, amber under 160 ms, red above), and a client that loses the host
+  before or after a match retries the same address up to three times, four
+  seconds apart, instead of dumping the player to the menu. A mid-match drop
+  still ends cleanly - rejoining with a new id would leave a ghost scoreboard
+  row.
 
 ## Architecture
 
@@ -203,7 +223,7 @@ cd tests
 dotnet run
 ```
 
-59 tests cover the RNG, the wire protocol (including stream reassembly),
+63 tests cover the RNG, the wire protocol (including stream reassembly),
 the shrinking zone, damage/respawn/pickup rules, the loot system (rarity,
 attachments, armor/helmet damage rules, grenades, medkit channels, weapon
 slots), DBNO knockdowns/revives (bleed-out credit, channel cancels, downed
@@ -220,8 +240,10 @@ and event round-trips), Domination (capture progress, contest stalls, flag
 scoring, protocol v9 flag round-trips), Gun Game (kill promotion, tier kept on
 respawn, pistol finish) and a full simulated 4v4 match to completion. The map
 maker's layout format is covered by encode/decode round-trips, replace/erase
-semantics, bounds and palette guards, rotated footprints and tolerant parsing
-of a malformed join payload.
+semantics, bounds and palette guards, rotated footprints, tolerant parsing
+of a malformed join payload and the 240-piece budget (including truncating an
+oversized shared code); progression is covered by level-band boundaries, the
+cap, the XP curve and per-match payout rules.
 
 ### Compile check (no Unity license needed)
 

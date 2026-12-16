@@ -74,7 +74,17 @@ namespace LastRing.Unity
         float _recoilHold;
         float _recoilYaw;   // small horizontal sway that rides with the kick
         float _gunKick = 0f; // 0..1 weapon-model shove; decays every frame
+
+        /// <summary>Extra cone opened by sustained fire, in degrees. Grows per
+        /// shot and decays between shots, so tapping is accurate and holding
+        /// the trigger walks the pattern wide. The crosshair reads it.</summary>
+        float _bloom;
+        public float SpreadBloom => _bloom;
         public int CountdownSec = -1;
+
+        // Progression is banked exactly once per match, from the game loop,
+        // so a results screen that is opened twice cannot double-award.
+        private bool _progressAwarded;
         public readonly List<KeyValuePair<float, string>> KillFeed = new List<KeyValuePair<float, string>>();
         public string HostIp = "";
 
@@ -93,6 +103,12 @@ namespace LastRing.Unity
         private float _orbit;
         private float _stateAcc, _pingAcc;
         private int _pingSeq;
+        /// <summary>Smoothed round-trip to the host in milliseconds; -1 on
+        /// the host itself or before the first Pong. Shown on the scoreboard
+        /// so a laggy phone on the LAN is visible instead of mysterious.</summary>
+        public int PingMs = -1;
+        private float _pingSentAt = -1f;
+        private int _pingSentSeq = -1;
         private int _lastCountdown = -1;
         private uint _seed;
 
@@ -228,6 +244,10 @@ namespace LastRing.Unity
             QualitySettings.vSyncCount = 0;
             Settings.ApplyFrameRate();
             Screen.sleepTimeout = SleepTimeout.NeverSleep;
+            // A PC test rig runs host and client side by side; without this
+            // the unfocused window freezes (no Update, no reconnect timer).
+            // Phones are always foreground, so this only affects the PC build.
+            Application.runInBackground = true;
             InputManager.TouchMode = Application.isMobilePlatform;
             Fpp = PlayerPrefs.GetInt("fpp", 0) == 1;
             ModeSel = (MatchMode)Mathf.Clamp(PlayerPrefs.GetInt("lobby.mode", 0), 0, 3);
@@ -529,6 +549,13 @@ namespace LastRing.Unity
                     Local.Teleport(px, 0f, pz, yaw);
                 }
             }
+            // Solo-only debug: end the practice round immediately so the
+            // results/XP screen can be checked without farming 40 kills.
+            if (Solo && Mode == AppMode.Host && Sim != null
+                && State == GameState.Playing
+                && Input.GetKeyDown(KeyCode.F9))
+                Sim.EndMatch(MyTeam, EndReason.TimeLimit);
+
             DiagTick(dt);
 
             // Lock only during live play: a locked cursor pins
@@ -562,8 +589,14 @@ namespace LastRing.Unity
             }
             _recoilYaw = Mathf.MoveTowards(_recoilYaw, 0f, 22f * dt);
             _gunKick = Mathf.MoveTowards(_gunKick, 0f, 9f * dt);
+            // Spread recovers between shots; aiming tightens the recovery so
+            // a sustained aimed burst settles faster than a hip spray.
+            if (_bloom > 0f)
+                _bloom = Mathf.MoveTowards(_bloom, 0f,
+                    (Local != null && Local.Aiming ? 7f : 4.6f) * dt);
             if (DamageFromT > 0f) DamageFromT -= dt;
             PruneKillFeed();
+            TickProgress();
 
             switch (Mode)
             {
@@ -608,7 +641,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r9"; // v1.18: map layout + ortho editor
+        private const string DiagRev = "r10"; // v1.19: map maker 2 + progress
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -693,9 +726,22 @@ namespace LastRing.Unity
                    $" b={(InputManager.LastTapButton ? 1 : 0)} ";
         }
 
-        private void DiagTick(float dt)
+        /// <summary>One-off line in the diag log for a state transition that a
+        /// 0.1 s telemetry row would blur (join, welcome, drop, reconnect).
+        /// LAN bugs are almost always "who dropped whom, and when".</summary>
+        private void DiagNote(string what)
         {
-            if (_diagDead) return;
+            try
+            {
+                if (_diagW == null) return;
+                _diagW.WriteLine($"{Time.realtimeSinceStartup:F1} NOTE {what}");
+                _diagW.Flush();
+            }
+            catch { /* the log is a diagnostic, never a dependency */ }
+        }
+
+        private void DiagTick(float dt)
+        {            if (_diagDead) return;
 
             // Open and fingerprint even before a match exists: the screen /
             // safe-area geometry must be readable from the log without
@@ -709,7 +755,19 @@ namespace LastRing.Unity
                     string dir = Application.platform == RuntimePlatform.Android
                         ? Application.persistentDataPath
                         : Path.Combine(Application.dataPath, "..");
-                    _diagW = File.CreateText(Path.Combine(dir, "lastring_diag.log"));
+                    string path = Path.Combine(dir, "lastring_diag.log");
+                    try
+                    {
+                        _diagW = File.CreateText(path);
+                    }
+                    catch (IOException)
+                    {
+                        // A second instance on one PC (host + client on the
+                        // same WiFi for testing) cannot share the log name.
+                        path = Path.Combine(dir,
+                            "lastring_diag_" + Environment.TickCount + ".log");
+                        _diagW = File.CreateText(path);
+                    }
                 }
                 catch (Exception)
                 {
@@ -775,6 +833,7 @@ namespace LastRing.Unity
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
                     $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
                     $"ml={WorldBuilder.LayoutPieces} " +
+                    $"lv={Profile.Level} xp={Profile.Xp} ping={PingMs} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
                     TapDiag() +
@@ -923,6 +982,8 @@ namespace LastRing.Unity
         {
             Server?.Stop();
             Net?.Close();
+            _reconnecting = false;
+            _reconnectLeft = 0;
 
             _seed = (uint)Environment.TickCount ^ (uint)UnityEngine.Random.Range(1, int.MaxValue);
             // Rebuild the arena before the sim exists, so the host's solids,
@@ -1140,8 +1201,18 @@ namespace LastRing.Unity
 
         public void JoinGame(string address)
         {
+            _fatalError = false;
+            _reconnectLeft = 3;      // fresh budget for a fresh join
+            BeginJoin(address);
+        }
+
+        private void BeginJoin(string address)
+        {
+            _hostAddress = address;
             Server?.Stop();
             Net?.Close();
+            PingMs = -1;
+            _pingSentAt = -1f;
             Status = "Connecting to " + address + " ...";
             Mode = AppMode.Client;
             State = GameState.Lobby;
@@ -1150,6 +1221,7 @@ namespace LastRing.Unity
             net.Connect(address, Rules.TcpPort, err =>
             {
                 if (Status.StartsWith("Connecting")) Status = "Join failed: " + err;
+                DiagNote("connect failed: " + err);
                 _joinFailed = true;
             });
             Sfx.Play("click");
@@ -1157,10 +1229,42 @@ namespace LastRing.Unity
 
         private bool _joinFailed;
 
+        // Auto-reconnect: only before/after a match. Mid-match the host has
+        // already dropped the player from its sim, and rejoining with a new
+        // id would leave a ghost on the scoreboard - so a live drop still
+        // ends cleanly, while a lobby drop quietly rejoins.
+        private bool _fatalError;        // host said no (busy / wrong build)
+        private string _hostAddress = "";
+        private int _reconnectLeft;
+        private bool _reconnecting;
+        private float _reconnectAt;
+
+        private bool CanReconnect() =>
+            !_fatalError
+            && !string.IsNullOrEmpty(_hostAddress)
+            && _reconnectLeft > 0
+            && (State == GameState.Lobby || State == GameState.Finished);
+
+        private void StartReconnect()
+        {
+            _reconnectLeft--;
+            _reconnecting = true;
+            _reconnectAt = Time.time + 4f;
+            Status = "Connection lost · rejoining in 4 s ("
+                     + _reconnectLeft + " left)";
+            DiagNote($"reconnect scheduled to {_hostAddress} ({_reconnectLeft} retries left)");
+        }
+
         public void BackToMenu()
         {
             Server?.Stop(); Server = null;
             Net?.Close(); Net = null;
+            PingMs = -1;
+            _pingSentAt = -1f;
+            _reconnecting = false;
+            _reconnectLeft = 0;
+            _hostAddress = "";
+            _fatalError = false;
             Bots = null;
             Discovery.StopBeacon();
 
@@ -1422,9 +1526,24 @@ namespace LastRing.Unity
 
         private void TickClient(float dt)
         {
+            // A scheduled retry: rebuild the connection to the same host.
+            if (_reconnecting)
+            {
+                if (Time.time < _reconnectAt) return;
+                _reconnecting = false;
+                BeginJoin(_hostAddress);
+                return;
+            }
+
             if (_joinFailed)
             {
                 _joinFailed = false;
+                if (CanReconnect())
+                {
+                    StartReconnect();
+                    return;
+                }
+                DiagNote("join failed, no retries left - back to menu");
                 BackToMenu();
                 return;
             }
@@ -1438,12 +1557,27 @@ namespace LastRing.Unity
             {
                 if (Status.StartsWith("Connecting") || Status == "Connected")
                     Status = "Disconnected from host";
+                DiagNote("pump disconnect");
                 _joinFailed = true;
             });
 
-            if (net.Connected && Time.time - net.LastRecvTime > Rules.ClientTimeout)
+            // Handshake: the host only creates a player (and answers with
+            // Welcome) once it knows the name and protocol version. Sent from
+            // the frame loop rather than the connect thread, which must not
+            // touch Unity objects.
+            if (net.Conn != null && !net.HelloSent)
+            {
+                net.HelloSent = true;
+                net.Send(Proto.Hello(PlayerName));
+                net.LastRecvTime = Time.time;
+                DiagNote("hello sent to " + _hostAddress);
+            }
+
+            float lastSeen = Mathf.Max(net.LastRecvTime, net.ConnectStartedAt);
+            if (net.Connected && Time.time - lastSeen > Rules.ClientTimeout)
             {
                 Status = "Host timed out";
+                DiagNote($"client timeout (last seen {Time.time - lastSeen:F1}s ago)");
                 _joinFailed = true;
                 return;
             }
@@ -1467,6 +1601,8 @@ namespace LastRing.Unity
             if (_pingAcc >= 2f)
             {
                 _pingAcc = 0f;
+                _pingSentSeq = _pingSeq;
+                _pingSentAt = Time.time;
                 net.Send(Proto.Ping(_pingSeq++));
             }
 
@@ -1502,12 +1638,17 @@ namespace LastRing.Unity
                     Proto.ReadPlayerJoined(p, out int id, out string name, out Team team);
                     if (id == MyId || Remotes.ContainsKey(id)) break;
                     CreateRemote(id, name, team);
+                    // Keep the client's roster in step: the scoreboard and the
+                    // ALPHA/BRAVO headers read Sim.Players even on a client.
+                    if (Sim != null && Sim.Find(id) == null)
+                        Sim.Players.Add(new PlayerState { Id = id, Name = name, Team = team });
                     break;
                 }
 
                 case Msg.PlayerLeft:
                 {
                     int id = Proto.ReadPlayerLeft(p);
+                    if (Sim != null && id != MyId) Sim.Players.RemoveAll(q => q.Id == id);
                     if (Remotes.TryGetValue(id, out var v))
                     {
                         Destroy(v.gameObject);
@@ -1528,12 +1669,26 @@ namespace LastRing.Unity
                 {
                     var r = new ByteReader(p);
                     Status = r.Str();
+                    DiagNote("host refused: " + Status);
+                    _fatalError = true;   // do not retry a refused join
                     _joinFailed = true;
                     break;
                 }
 
                 case Msg.Pong:
+                {
+                    // RTT sample: match the sequence so a late Pong for an
+                    // old ping cannot report a bogus doubled latency.
+                    var r = new ByteReader(p);
+                    int seq = r.I32();
+                    if (seq == _pingSentSeq && _pingSentAt > 0f)
+                    {
+                        int ms = Mathf.RoundToInt((Time.time - _pingSentAt) * 1000f);
+                        PingMs = PingMs < 0 ? ms : (PingMs * 3 + ms) / 4;
+                        _pingSentAt = -1f;
+                    }
                     break;
+                }
             }
         }
 
@@ -1548,6 +1703,7 @@ namespace LastRing.Unity
             _seed = seed;
             ModeSel = mode;
             MapSel = (MapId)mapId;
+            DiagNote($"welcome id={id} team={team} state={st} map={mapId} layout={layout.Length}ch");
             // The host owns the map AND the hand-placed cover: decode its
             // layout before the arena is built, then re-apply so a map that
             // was already built from the local menu picks up host pieces.
@@ -1569,7 +1725,23 @@ namespace LastRing.Unity
                 if (r.id != MyId && !Remotes.ContainsKey(r.id))
                     CreateRemote(r.id, r.name, r.team);
 
+            // The client's sim exists for the zone and mode bookkeeping, never
+            // for stepping players - but the scoreboard, results table and
+            // team headers all read Sim.Players, so mirror the roster in.
+            Sim.Players.Clear();
+            foreach (var r in roster)
+                Sim.Players.Add(new PlayerState
+                {
+                    Id = r.id,
+                    Name = r.name,
+                    Team = r.team,
+                    Alive = true,
+                    Hp = Rules.PlayerMaxHp,
+                });
+
             Status = "Connected";
+            _reconnecting = false;
+            _reconnectLeft = 3;      // connection proven: refresh the budget
             Sfx.Play("click");
         }
 
@@ -2121,6 +2293,26 @@ namespace LastRing.Unity
         /* ================================================================
          *  Host: sim event wiring + state transitions
          * ================================================================ */
+
+        /// <summary>Bank the finished match into <see cref="Profile"/> once.
+        /// Both host and client run this from their own scoreboard, so every
+        /// player levels up for the round they actually played.</summary>
+        private void TickProgress()
+        {
+            if (State != GameState.Finished)
+            {
+                // A new round begins in Playing/Countdown; arm the award again.
+                if (State == GameState.Playing || State == GameState.Countdown)
+                    _progressAwarded = false;
+                return;
+            }
+            if (_progressAwarded || Sim == null) return;
+            _progressAwarded = true;
+
+            var s = StatOf(MyId);
+            bool won = Sim.HasWinner && Sim.Winner == MyTeam;
+            Profile.Award(s.Kills, s.Deaths, s.Dmg, won, Sim.IsDraw, Solo);
+        }
 
         private void DetectStateChanges()
         {
@@ -3267,8 +3459,10 @@ namespace LastRing.Unity
 
             Vector3 origin = cam.transform.position;
             Vector3 baseDir = cam.transform.forward;
-            // ADS trades the wide hip cone for the tight aimed cone.
-            float spread = (Local.Aiming ? gun.AdsSpread : gun.Spread) * 0.45f;
+            // ADS trades the wide hip cone for the tight aimed cone, and
+            // bloom adds whatever sustained fire has opened on top.
+            float baseSpread = (Local.Aiming ? gun.AdsSpread : gun.Spread) * 0.45f;
+            float spread = baseSpread + _bloom;
 
             int bestId = -1;
             float bestDist = gun.Range;
@@ -3391,6 +3585,26 @@ namespace LastRing.Unity
             _recoilYaw = Mathf.Clamp(_recoilYaw, -3.5f, 3.5f);
             _recoilHold = 0.18f;
             _gunKick = 1f; // weapon-model shove, on top of the camera climb
+
+            // Bloom: each shot opens the cone, aimed fire much less. Capped
+            // relative to the weapon's own base cone so a shotgun cannot
+            // become useless after three shells.
+            float bloomGain = BloomGain(def.Id) * (Local.Aiming ? 0.35f : 1f);
+            _bloom = Mathf.Min(_bloom + bloomGain, baseSpread * 2.2f + 1.6f);
+        }
+
+        /// <summary>How much the cone opens per shot, by weapon class.</summary>
+        private static float BloomGain(WeaponId w)
+        {
+            switch (w)
+            {
+                case WeaponId.Shotgun: return 1.10f;
+                case WeaponId.Sniper: return 0.95f;
+                case WeaponId.Dmr: return 0.40f;
+                case WeaponId.Smg: return 0.30f;
+                case WeaponId.Pistol: return 0.34f;
+                default: return 0.24f;   // rifle: predictable spray
+            }
         }
 
         /* ================================================================

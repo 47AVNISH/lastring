@@ -1260,21 +1260,26 @@ namespace LastRing.Core
             float boost = shooter.AbilityT > 0f
                 && shooter.ClassId == (byte)PlayerClass.Breacher
                 ? Rules.OverchargeMult : 1f;
+            // The client reports distance and pellet count, so neither may be
+            // trusted: a modded packet could claim 60 pellets at 0 m and one
+            // tap a squad. Everything is clamped to the gun actually in hand,
+            // which the host owns.
+            var held = shooter.CurGun;
+            if (distance < 0f) distance = 0f;
+            if (pellets > held.Def.Pellets) pellets = held.Def.Pellets;
+            if (pellets < 1) pellets = 1;
             // Hulls share the hit-id space as negative ids (see Rules).
             int vehId = Rules.VehicleIdFromHit(victimId);
             if (vehId >= 0)
             {
                 var veh = FindVehicle(vehId);
-                var sg = shooter.CurGun;
-                if (veh == null || distance > sg.Range * 1.25f) return false;
-                if (pellets < 1) pellets = 1;
-                return DamageVehicle(veh, sg.Damage * pellets * boost, shooter);
+                if (veh == null || distance > held.Range * 1.25f) return false;
+                return DamageVehicle(veh, held.Damage * pellets * boost, shooter);
             }
             var victim = Find(victimId);
             if (victim == null || !victim.Alive) return false;
-            var gun = shooter.CurGun;
+            var gun = held;
             if (distance > gun.Range * 1.25f) return false; // generous lag slack
-            if (pellets < 1) pellets = 1;
 
             float dmg = gun.Damage * pellets * (headshot ? 2f : 1f) * boost;
             if (headshot && victim.HelmetLevel > 0)
