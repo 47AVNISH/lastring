@@ -1836,9 +1836,15 @@ namespace LastRing.Unity
                 "TAKES EFFECT NEXT MATCH  ·  SAVED AUTOMATICALLY", hint);
 
             float x = w * 0.5f - 330f;
-            float y = h * 0.17f;
+            float y = 112f;
 
-            LockerRow(x, y, "CHARACTER", Skins.OutfitNames,
+            // Optional imported bodies (CC0 grab3d.com). DEFAULT keeps the
+            // shipped procedural soldier; a missing model falls back to it.
+            LockerRow(x, y, "CHARACTER MODEL", Skins.CharNames,
+                ref Settings.SkinCharacter, Skins.CharSwatch);
+            y += 122f;
+
+            LockerRow(x, y, "CHARACTER OUTFIT", Skins.OutfitNames,
                 ref Settings.SkinOutfit, i =>
                 {
                     Skins.Outfit(Team.Alpha, i, out var torso, out var helmet,
@@ -1874,9 +1880,11 @@ namespace LastRing.Unity
         private void LockerRow(float x, float y, string title, string[] names,
             ref int sel, System.Func<int, Color[]> swatch)
         {
-            GUI.Label(new Rect(x, y, 220, 34), title, _label);
+            var titleStyle = new GUIStyle(_label);
+            titleStyle.wordWrap = false;
+            GUI.Label(new Rect(x, y, 660, 34), title, titleStyle);
 
-            const float sw = 96f, gap = 10f, top = 40f, sh = 64f;
+            const float sw = 100f, gap = 8f, top = 40f, sh = 64f;
             for (int i = 0; i < names.Length && i < 6; i++)
             {
                 var r = new Rect(x + i * (sw + gap), y + top, sw, sh);
@@ -1891,7 +1899,9 @@ namespace LastRing.Unity
 
                 var st = new GUIStyle(_small);
                 st.alignment = TextAnchor.MiddleCenter;
-                st.fontSize = 13;
+                st.fontSize = 12;
+                st.wordWrap = false;
+                st.clipping = TextClipping.Clip;
                 st.normal.textColor = chosen ? Accent : new Color(1f, 1f, 1f, 0.75f);
                 GUI.Label(new Rect(r.x, r.y + r.height * 0.58f, r.width,
                     r.height * 0.40f), names[i], st);

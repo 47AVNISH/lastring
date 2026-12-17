@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 using LastRing.Core;
 
 namespace LastRing.Unity
@@ -49,6 +51,21 @@ namespace LastRing.Unity
         private float _muzzleT;
         private WeaponId _builtWeapon = WeaponId.None;
         private byte _builtRarity = 255;
+
+        // Optional imported body (Locker skin): procedural parts stay built
+        // as the fallback and are only hidden; the walk/run takes from the
+        // FBX are sampled by a tiny manual Playable mixer.
+        private bool _charBody;
+        private bool _charReady;
+        private Animator _charAnim;
+        private PlayableGraph _charGraph;
+        private AnimationMixerPlayable _charMixer;
+        private AnimationClipPlayable _charWalk, _charRun;
+        private float _charWalkLen = 1f, _charRunLen = 1f, _charWalkT, _charRunT;
+
+        /// <summary>True when the local player wears an imported Locker body
+        /// (GameManager nudges the gun hold inward to match its silhouette).</summary>
+        public bool HasCharBody => _charBody;
 
         // Hit flash (torso/head flash white).
         private readonly List<Renderer> _flashRends = new List<Renderer>();
@@ -182,6 +199,12 @@ namespace LastRing.Unity
                     new Vector3(0.155f, 0.07f, 0.165f), teamDark);
             }
 
+            // Optional imported body (Locker → CHARACTER MODEL). Local-only:
+            // remote players keep the procedural soldier so every machine
+            // reads the same silhouettes and nothing new needs networking.
+            // Runs before the gun is built so its renderers are not hidden.
+            if (IsLocal) TryCharacterBody();
+
             // Gun arm: pivot tilts with aim pitch (kept public — GameManager
             // writes pitch directly on player-joined/solo frames).
             var pivot = new GameObject("gunPivot");
@@ -226,6 +249,149 @@ namespace LastRing.Unity
             }
 
             _lastPos = transform.position;
+        }
+
+        /* ---------------- optional imported body (Locker) ---------------- */
+
+        /// <summary>Diagnostic: which body the last local PlayerVisual used
+        /// ("proc" or "char:hooded-rogue-rigged").</summary>
+        public static string LastBody = "?";
+
+        /// <summary>Swap the procedural soldier for an optional imported
+        /// body when the local player picked one in the Locker. Returns true
+        /// only when the model actually loaded; anything missing leaves the
+        /// primitive soldier untouched (the whole pack is optional).</summary>
+        private bool TryCharacterBody()
+        {
+            LastBody = "proc";
+            if (!IsLocal || Settings.SkinCharacter <= 0) return false;
+            string key = Skins.CharKey(Settings.SkinCharacter);
+            if (string.IsNullOrEmpty(key) || !ModelLibrary.Has(key)) return false;
+
+            // Hide the primitive parts only after the imported model exists,
+            // so a failed spawn can never leave an invisible player. Collect
+            // them first: the imported model adds renderers of its own.
+            var parts = _mesh.GetComponentsInChildren<Renderer>(true);
+            var model = ModelLibrary.SpawnLocal(key, _mesh, 1.74f, ModelLibrary.Fit.Height);
+            if (model == null) return false;
+            foreach (var r in parts)
+                if (r != null) r.enabled = false;
+
+            // The FBX importer does not pull the embedded atlas out into a
+            // texture the Standard shader can read, so the body would render
+            // flat white. The base-colour atlas extracted beside each FBX
+            // (Resources/Models/Characters/*_basecolor.jpg) dresses every
+            // renderer instead; missing atlas keeps the grey mesh rather
+            // than hiding the player.
+            var bodyMat = CharMaterial(key);
+            foreach (var r in model.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r is SkinnedMeshRenderer smr) smr.updateWhenOffscreen = true;
+                if (bodyMat != null)
+                {
+                    var mats = r.sharedMaterials;
+                    for (int i = 0; i < mats.Length; i++) mats[i] = bodyMat;
+                    r.sharedMaterials = mats;
+                }
+            }
+            ModelLibrary.SetLayer(model, 9);
+
+            // The rigs carry their own walk / run takes. Sample them with a
+            // two-input mixer driven by actual player speed: no controller
+            // asset to create and no root motion to fight the controller.
+            var clips = Resources.LoadAll<AnimationClip>("Models/" + key);
+            AnimationClip walk = null, run = null;
+            for (int i = 0; i < clips.Length; i++)
+            {
+                var c = clips[i];
+                if (c == null) continue;
+                string n = c.name.ToLowerInvariant();
+                if (n.Contains("walk")) walk = c;
+                else if (n.Contains("run")) run = c;
+            }
+            if (walk != null || run != null)
+            {
+                _charAnim = model.GetComponentInChildren<Animator>();
+                if (_charAnim == null) _charAnim = model.AddComponent<Animator>();
+                _charAnim.applyRootMotion = false;
+                _charAnim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+                _charGraph = PlayableGraph.Create("LastRingChar");
+                _charGraph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+                _charMixer = AnimationMixerPlayable.Create(_charGraph, 2);
+                _charWalk = AnimationClipPlayable.Create(_charGraph, walk ?? run);
+                _charRun = AnimationClipPlayable.Create(_charGraph, run ?? walk);
+                _charWalk.SetApplyFootIK(false);
+                _charRun.SetApplyFootIK(false);
+                _charGraph.Connect(_charWalk, 0, _charMixer, 0);
+                _charGraph.Connect(_charRun, 0, _charMixer, 1);
+                _charMixer.SetInputWeight(0, 1f);
+                _charMixer.SetInputWeight(1, 0f);
+                var output = AnimationPlayableOutput.Create(_charGraph, "char", _charAnim);
+                output.SetSourcePlayable(_charMixer);
+                _charGraph.Play();
+                _charWalkLen = Mathf.Max(0.05f, (float)(walk ?? run).length);
+                _charRunLen = Mathf.Max(0.05f, (float)(run ?? walk).length);
+                _charReady = true;
+            }
+
+            _charBody = true;
+            LastBody = "char:" + key.Substring(key.LastIndexOf('/') + 1);
+            return true;
+        }
+
+        private static readonly Dictionary<string, Material> CharMats =
+            new Dictionary<string, Material>();
+
+        private static Material CharMaterial(string key)
+        {
+            if (CharMats.TryGetValue(key, out var cached)) return cached;
+            var tex = Resources.Load<Texture2D>("Models/" + key + "_basecolor");
+            if (tex == null)
+            {
+                CharMats[key] = null;
+                return null;
+            }
+            var m = Fx.Std(Color.white);
+            m.name = "char_" + key.Substring(key.LastIndexOf('/') + 1);
+            m.mainTexture = tex;
+            m.SetFloat("_Glossiness", 0.22f);
+            m.SetFloat("_Metallic", 0f);
+            CharMats[key] = m;
+            return m;
+        }
+
+        private void UpdateCharAnim(float dt)
+        {
+            if (!_charBody || !_charReady || !_charGraph.IsValid()) return;
+            float speed = Mathf.Max(0f, _speed);
+            float blend;
+            if (speed <= 0.15f)
+            {
+                // Stand on the walk take's first frame; snapping at a stop is
+                // less distracting than freezing mid-stride.
+                _charWalkT = 0f;
+                _charRunT = 0f;
+                blend = 0f;
+            }
+            else
+            {
+                blend = Mathf.Clamp01((speed - 2.6f) / 2.0f);
+                _charWalkT = Mathf.Repeat(_charWalkT +
+                    dt * Mathf.Clamp(speed / 1.9f, 0.45f, 2.4f), _charWalkLen);
+                _charRunT = Mathf.Repeat(_charRunT +
+                    dt * Mathf.Clamp(speed / 4.8f, 0.5f, 2.2f), _charRunLen);
+            }
+            _charMixer.SetInputWeight(0, 1f - blend);
+            _charMixer.SetInputWeight(1, blend);
+            _charWalk.SetTime(_charWalkT);
+            _charRun.SetTime(_charRunT);
+            _charGraph.Evaluate(0f);
+        }
+
+        private void OnDestroy()
+        {
+            if (_charGraph.IsValid()) _charGraph.Destroy();
         }
 
         /* ---------------- primitive helpers ---------------- */
@@ -850,6 +1016,8 @@ namespace LastRing.Unity
             if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang, 0f, 0f);
             if (_armL != null) _armL.localRotation = Quaternion.Euler(8f - ang * 0.55f, 0f, 0f);
             if (_armR != null) _armR.localRotation = Quaternion.Euler(8f + ang * 0.55f, 0f, 0f);
+
+            if (_charBody) UpdateCharAnim(dt);
 
             // Idle bob for remote players so they don't look frozen.
             if (!IsLocal && !poseDown && _mesh != null)

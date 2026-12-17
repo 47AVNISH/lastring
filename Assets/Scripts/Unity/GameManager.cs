@@ -837,7 +837,7 @@ namespace LastRing.Unity
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
                     $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
                     $"ml={WorldBuilder.LayoutPieces} mc={MapLayout.Count} " +
-                    $"gun={PlayerVisual.LastGun} " +
+                    $"gun={PlayerVisual.LastGun} body={PlayerVisual.LastBody} " +
                     $"lv={Profile.Level} xp={Profile.Xp} ping={PingMs} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
@@ -2770,6 +2770,10 @@ namespace LastRing.Unity
                     Vector3 hold = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
                     hold = Vector3.Lerp(hold, GunPivotSprint, _sprintPose);
                     hold = Vector3.Lerp(hold, GunPivotReload, _reloadPose);
+                    // Imported Locker bodies sit a little wider than the
+                    // block soldier; clear the silhouette so the blaster
+                    // stays readable over the right shoulder.
+                    if (Local.Visual.HasCharBody) hold += CharGunShift;
                     // Weapon recoil: a short shove back/up that decays. The
                     // camera climb is applied separately in CameraRig; this is
                     // what the player sees on the model itself.
@@ -3019,6 +3023,10 @@ namespace LastRing.Unity
         private static readonly Vector3 GunPivotAim = new Vector3(0.40f, 1.50f, 0.30f);
         private static readonly Vector3 GunPivotSprint = new Vector3(0.54f, 1.16f, 0.06f);
         private static readonly Vector3 GunPivotReload = new Vector3(0.50f, 1.22f, 0.14f);
+        // Imported Locker bodies are a touch wider at the shoulders than the
+        // block soldier, so park the gun further out; the old inward shift
+        // buried the model behind the arm and it vanished from the view.
+        private static readonly Vector3 CharGunShift = new Vector3(0.10f, -0.02f, 0.04f);
         private float _sprintPose;             // smoothed lowered-weapon blend
         private float _reloadPose;             // smoothed reload-tilt blend
         private float _stepAcc;                // footstep cadence accumulator

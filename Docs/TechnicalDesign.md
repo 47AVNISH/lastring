@@ -758,6 +758,10 @@ optional — `ModelLibrary` returns null and the procedural stand-in remains.
   rocks, cars (`car_sedan`, `car_suv`, `car_van`).
 - KayKit City Builder: `dumpster`, `bush`, `box_A`, `box_B`, `streetlight`,
   `bench`, `firehydrant`, `trash_A`, `watertower` as street and roof dressing.
+- Grab3D characters (v1.20): `hooded-rogue-rigged`, `guitarist-rigged`,
+  `samurai-rigged` as **optional local Locker bodies**, with their extracted
+  base-colour atlases. The procedural soldier stays the default and the remote
+  body, so a missing file can never leave a player invisible.
 
 Trees and rocks are swapped **after** the procedural version is built: the
 old renderer is disabled while its collider and `Solid` footprint stay put.
@@ -850,12 +854,27 @@ if (model == null) { /* procedural tree already built */ }
    procedural object (disable its renderer) or its `Solid` footprint.
 4. Build. Unity imports the FBX on the next build; no prefab authoring needed.
 
-**Characters are the next step, not a drop-in.** A humanoid needs a rig, an
-`AnimatorController`, and locomotion/fire/reload/death clips. The plan is a
-`SkinnedMeshRenderer` prefab under `PlayerVisual`, driven by parameters the
-existing code already knows (`Moving`, speed, fire, reload, downed, dead).
-Keep the procedural body as the fallback. Budget ~8k tris, 30–40 bones, 2–3
-materials.
+**Characters (v1.20).** The three Grab3D rigs ship as optional Locker bodies:
+`Settings.SkinCharacter` (0 = procedural soldier, 1..3 = imported) is local
+only, and `PlayerVisual.TryCharacterBody()` runs before the gun is built. It
+spawns the FBX through `ModelLibrary.SpawnLocal`, normalises it to 1.74 m,
+strips physics, puts it on the player layer, and only **then** disables the
+primitive renderers — a failed load leaves the soldier untouched. The rigs'
+`walk` / `run` takes are sampled by a two-input `AnimationMixerPlayable`
+(`DirectorUpdateMode.Manual`) whose weights follow actual player speed, with
+hand-set clip times: no AnimatorController asset, no root motion fighting the
+CharacterController. Remote players always keep the procedural body, so the
+silhouette a client sees never depends on another machine's cosmetics.
+
+The FBX importer leaves the embedded textures unmapped (the body rendered
+flat white), and Unity does not expose the embedded `*_basecolor.jpg` as a
+texture sub-asset. Each atlas was extracted verbatim from the FBX's embedded
+`Content` into `Characters/<name>_basecolor.jpg`; `PlayerVisual.CharMaterial`
+clones the build-safe `fx_standard` material, binds the atlas as `_MainTex`
+and assigns it to every renderer. The other embedded maps (normal,
+metallic-roughness) stay in the FBX and are unused. Without the atlas the
+mesh still appears, just grey — the player never disappears because a texture
+is missing.
 
 **Buildings are last.** Kenney's city kits are modular walls/roofs/windows,
 not whole buildings; using them means writing a module assembler that emits

@@ -20,10 +20,13 @@ small on purpose: every file here ships inside the APK.
 | `KayKit/City/watertower.fbx` | `WorldBuilder` rooftops | Visual only |
 | `KayKit/City/citybits_texture.png` | city bits atlas | Shared by every KayKit prop |
 | `KayKit/City/building_A..F.fbx` | not wired yet | Modular 2 m city pieces, kept for the block assembler |
+| `Characters/hooded-rogue-rigged.fbx`, `guitarist-rigged.fbx`, `samurai-rigged.fbx` | `PlayerVisual.TryCharacterBody` (Locker → CHARACTER MODEL) | Local player only; optional body, procedural soldier stays the fallback |
+| `Characters/<name>_basecolor.jpg` | same | Base-colour atlas extracted verbatim from the FBX's embedded `Content` (the importer leaves it unmapped, so the body would render white) |
 
-Sources: [Kenney](https://kenney.nl) Nature Kit and Car Kit, and
-[KayKit](https://kaylousberg.com) City Builder Bits, all **CC0 1.0**.
-See `Docs/CREDITS.md`.
+Sources: [Kenney](https://kenney.nl) Nature Kit and Car Kit,
+[KayKit](https://kaylousberg.com) City Builder Bits and
+[Grab3D](https://grab3d.com/models/characters/hooded-rogue/) character rigs,
+all **CC0 1.0**. See `Docs/CREDITS.md`.
 
 ## Rules
 

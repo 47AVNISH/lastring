@@ -13,10 +13,12 @@ right thing to do and makes the source of every asset auditable.
 | KayKit City Builder Bits | `dumpster`, `bush`, `box_A`, `box_B`, `bench`, `firehydrant`, `trash_A`, `watertower` | Kay Lousberg | CC0 1.0 | https://kaylousberg.com |
 | Downtown City MegaKit (standard) | `Building_Large_2`, `Building_Medium_2_001`, `Building_Small_1`, `Prop_ACUnit`, `Prop_Bollard`, `Prop_Planter_Single`, `Door_1` + 9 base-colour atlases | Quaternius | **CC0 1.0** (licence file in the pack) | https://quaternius.com |
 | Blaster Kit | `blasterA..N` | Kenney | **CC0 1.0** (`License.txt` in the pack) | https://kenney.nl/assets/blaster-kit |
+| Grab3D character rigs (v1.20, optional Locker bodies) | `hooded-rogue-rigged`, `guitarist-rigged`, `samurai-rigged` + `*_basecolor.jpg` | Grab3D | **CC0 1.0** (model page states CC0, no login/attribution) | https://grab3d.com/models/characters/hooded-rogue/ |
 
 Files live in `Assets/Resources/Models/Kenney/`,
-`Assets/Resources/Models/KayKit/City/` and
-`Assets/Resources/Models/Downtown/`, loaded by
+`Assets/Resources/Models/KayKit/City/`,
+`Assets/Resources/Models/Downtown/` and
+`Assets/Resources/Models/Characters/`, loaded by
 `Assets/Scripts/Unity/ModelLibrary.cs`. Every model is cosmetic: the
 simulation owns collision, and the procedural builder remains the fallback if
 a file is missing.
@@ -70,21 +72,28 @@ The two files worth pursuing are `Rifle.glb` (already the right way round) and
 axis swap. The `_Body` files are add-on skins for the models they were cut
 from, not stand-alone weapons.
 
-### Character models in `character skins/` — CC0, queued as Locker skins
+### Character models in `character skins/` — CC0, shipped as Locker skins (v1.20)
 
 `guitarist-rigged.fbx`, `hooded-rogue-rigged.fbx`, `samurai-rigged.fbx`
-(~20 MB each, skinned, each carrying an animation stack). Source is
+(~20 MB each, skinned, each carrying a `walk` / `run` animation stack and
+four embedded 2048² maps). Source is
 <https://grab3d.com/models/characters/hooded-rogue/>, whose model page states
 **CC0 1.0** (no login, no attribution). The licence is recorded here from the
 page the files came from.
 
-Not wired in yet. They are **not a drop-in**: `PlayerVisual` is a primitive
-operator with a `GunPivot`, and a rigged body needs a `SkinnedMeshRenderer`, an
-animation source (the Grab3D rigs ship Walk/Run clips), a hand bone for the gun
-and a height fit. The v1.16 KayKit attempt did exactly this and was removed in
-v1.17 because the medieval silhouette did not fit — so the agreed plan is to
-ship these as **optional Locker skins** over the modern operator, never as the
-default body.
+They ship as **optional Locker bodies** (`LOCKER → CHARACTER MODEL`), never
+as the default operator. `Settings.SkinCharacter` is local-only — the Locker
+saves `set.skinChar`, `PlayerVisual.TryCharacterBody` overlays the chosen FBX
+on the local player only and hides the primitive soldier's renderers once the
+model has actually loaded, so remote players and any missing file still get
+the procedural soldier. The rig is normalised to a 1.74 m height and its
+`walk` / `run` takes are blended by actual player speed through a two-input
+`AnimationMixerPlayable` (no controller asset, no root motion). The FBX
+importer does not map the embedded textures into a Standard-shader material,
+so each file's embedded `*_basecolor.jpg` was extracted verbatim next to the
+FBX (`Assets/Resources/Models/Characters/`) and is bound to a cloned
+`fx_standard` material at spawn; without the atlas the mesh renders grey
+rather than disappearing.
 
 ### Gun models: Kenney Blaster Kit (in use)
 
