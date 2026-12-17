@@ -50,6 +50,8 @@ namespace LastRing.Tests
             Run("MatchSim solo practice never auto-ends", TestSoloPractice);
             Run("TDM: kills score, respawn, score limit wins", TestTdmScoreRespawn);
             Run("TDM: static zone, no vehicles, side spawns", TestTdmArena);
+            Run("Loadouts: spawn primary, respawn, Gun Game ignores", TestLoadouts);
+            Run("Killstreaks: earn, once-per-life, effects, Gun Game off", TestKillstreaks);
             Run("Domination: capture flips, held flags pay score", TestDomination);
             Run("Gun Game: kill ladder + pistol finish", TestGunGame);
 
@@ -293,7 +295,7 @@ namespace LastRing.Tests
                     FireCooldown = 0.05f, RespawnInt = -1,
                     ActiveSlot = 0, Gun1Base = WeaponId.Rifle, Gun1Mag = 25, Gun1Res = 65,
                     Class = (byte)PlayerClass.Scout, AbilityCd = 12.5f, AbilityT = 3.25f,
-                    GunTier = 4 },
+                    GunTier = 4, Loadout = 3, StreakKills = 6, StreakUsed = 5 },
                 new Proto.SnapPlayer { Id = 2, X = -3f, Y = 1f, Z = 4f, Yaw = -90f, Pitch = 0f,
                     Hp = 0f, Flags = 0, Weapon = WeaponId.Pistol, Ammo = 0,
                     FireCooldown = 0f, RespawnInt = 3,
@@ -324,6 +326,19 @@ namespace LastRing.Tests
             AssertEq(WeaponId.Rifle, back[0].Weapon, "weapon");
             AssertEq(3, back[1].RespawnInt, "respawn");
             AssertEq(-1, back[0].RespawnInt, "alive marker");
+            AssertEq(3, back[0].Loadout, "loadout");
+            AssertEq(6, (int)back[0].StreakKills, "streak kills");
+            AssertEq(5, (int)back[0].StreakUsed, "streak used mask");
+
+            // UAV timers are the snapshot's tail (v1.20).
+            var uavBytes = Proto.Snapshot(1f, GameState.Playing, players,
+                null, null, null, 0, 0, 7.5f, 3.25f);
+            var (uavType, uavPayload) = OneMessage(uavBytes);
+            AssertEq(Msg.Snapshot, uavType, "uav snapshot type");
+            Proto.ReadSnapshot(uavPayload, out _, out _, out _, out _, out _,
+                out _, out _, out _, out float ua, out float ub);
+            AssertNear(7.5f, ua, 1e-6f, "uav A");
+            AssertNear(3.25f, ub, 1e-6f, "uav B");
 
             // Inventory block round-trips.
             AssertEq((byte)0, back[0].ActiveSlot, "slot");
@@ -363,7 +378,8 @@ namespace LastRing.Tests
                 null, null, dom, 17, 9);
             var (_, domPayload) = OneMessage(domBytes);
             Proto.ReadSnapshot(domPayload, out _, out _, out _,
-                out _, out _, out var domPts, out int dsA, out int dsB);
+                out _, out _, out var domPts, out int dsA, out int dsB,
+                out _, out _);
             AssertEq(3, domPts.Count, "flag count");
             AssertEq((byte)0, domPts[0].Owner, "flag A owner");
             AssertEq((byte)42, domPts[1].Progress, "flag B progress");
@@ -1102,8 +1118,98 @@ namespace LastRing.Tests
             Assert(victim.SpawnProtect > 0f, "spawn protection");
         }
 
-        private static void TestDomination()
+        private static void TestLoadouts()
         {
+            // Rules mapping: 0 is the shipped rifle and anything out of
+            // range falls back to it, so a corrupt pref cannot break spawns.
+            AssertEq(WeaponId.Rifle, Loadouts.Weapon(0), "0 = rifle");
+            AssertEq(WeaponId.Smg, Loadouts.Weapon(1), "1 = SMG");
+            AssertEq(WeaponId.Shotgun, Loadouts.Weapon(2), "2 = shotgun");
+            AssertEq(WeaponId.Dmr, Loadouts.Weapon(3), "3 = DMR");
+            AssertEq(WeaponId.Sniper, Loadouts.Weapon(4), "4 = sniper");
+            AssertEq(WeaponId.Rifle, Loadouts.Weapon(99), "out of range = rifle");
+            AssertEq(Loadouts.Count - 1, Loadouts.Clamp(99), "clamp high");
+
+            // Respawn modes spawn the chosen primary and keep it on respawn.
+            var m = NewMatch(1, 1, seed: 3131);
+            m.Mode = MatchMode.Tdm;
+            var a = m.Players[0];
+            a.Loadout = 1;
+            StartPlaying(m);
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+            AssertEq(WeaponId.Smg, a.Weapon, "TDM spawns with the loadout");
+            AssertEq(Weapons.Smg.MagSize, a.CurGun.Mag, "full SMG mag");
+
+            var b = m.Players[1];
+            Assert(m.ApplyDamage(a, b, 200f), "lethal");
+            float wait = 0f;
+            while (!a.Alive && wait < 6f) { m.Tick(0.05f); wait += 0.05f; }
+            Assert(a.Alive, "respawned");
+            AssertEq(WeaponId.Smg, a.Weapon, "respawn keeps the loadout");
+
+            // Gun Game owns the ladder: the loadout must not override it.
+            var g = NewMatch(1, 1, seed: 3132);
+            g.Mode = MatchMode.GunGame;
+            g.Players[0].Loadout = 2;
+            StartPlaying(g);
+            AssertEq(WeaponId.Rifle, g.Players[0].Weapon, "Gun Game ignores loadout");
+        }
+
+        private static void TestKillstreaks()
+        {
+            var m = NewMatch(1, 1, seed: 4141);
+            m.Mode = MatchMode.Tdm;
+            StartPlaying(m);
+            var a = m.Players[0];
+            var b = m.Players[1];
+            foreach (var p in m.Players) p.SpawnProtect = 0f;
+
+            // UAV: 3 kills, once per life, team-wide timer.
+            a.StreakKills = 2;
+            Assert(!m.UseStreak(a, Streaks.Uav, 0f, 0f), "2 kills is not enough");
+            a.StreakKills = 3;
+            Assert(m.UseStreak(a, Streaks.Uav, 0f, 0f), "UAV at 3 kills");
+            Assert(m.UavActive(a.Team), "UAV timer runs");
+            Assert(!m.UseStreak(a, Streaks.Uav, 0f, 0f), "UAV once per life");
+
+            // Any death wipes the progress and the used mask.
+            a.StreakUsed = 3;
+            b.Alive = true; b.Hp = Rules.PlayerMaxHp; b.SpawnProtect = 0f;
+            a.SpawnProtect = 0f;
+            Assert(m.ApplyDamage(a, b, 10000f), "lethal");
+            AssertEq(0, (int)a.StreakKills, "death wipes kills");
+            AssertEq(0, (int)a.StreakUsed, "death wipes used mask");
+
+            // SUPPLY: 5 kills, refills the gun, vest and grenades.
+            a.Alive = true; a.Hp = Rules.PlayerMaxHp;
+            a.StreakKills = 5;
+            a.CurGun.Mag = 0; a.CurGun.Reserve = 0;
+            a.ArmorLevel = 0; a.ArmorHp = 0f; a.Grenades = 0;
+            Assert(m.UseStreak(a, Streaks.Supply, 0f, 0f), "supply at 5 kills");
+            AssertEq(a.CurGun.MagSize, a.CurGun.Mag, "supply refilled the mag");
+            Assert(a.Grenades >= 2, "supply added grenades");
+            Assert(a.ArmorLevel >= 1 && a.ArmorHp > 0f, "supply restored the vest");
+
+            // AIRSTRIKE: 7 kills, bombs walk the line and damage the target.
+            a.StreakKills = 7;
+            b.Alive = true; b.Hp = Rules.PlayerMaxHp; b.SpawnProtect = 0f;
+            b.X = 0f; b.Z = 0f;
+            Assert(m.UseStreak(a, Streaks.Strike, 0f, 0f), "strike at 7 kills");
+            float hp = b.Hp;
+            for (int i = 0; i < 80; i++) m.Tick(0.05f);
+            Assert(!b.Alive || b.Hp < hp, "airstrike damaged the target");
+            AssertEq(0, m.Strikes.Count, "strike finished");
+
+            // Gun Game disables streaks entirely.
+            var g = NewMatch(1, 1, seed: 4142);
+            g.Mode = MatchMode.GunGame;
+            StartPlaying(g);
+            g.Players[0].StreakKills = 9;
+            Assert(!g.UseStreak(g.Players[0], Streaks.Uav, 0f, 0f),
+                "Gun Game has no streaks");
+        }
+
+        private static void TestDomination()        {
             var m = NewMatch(1, 1, seed: 909);
             m.Mode = MatchMode.Domination;
             StartPlaying(m);

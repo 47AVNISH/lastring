@@ -38,8 +38,16 @@ namespace LastRing.Core
         // Class + ability (v7): picked in the lobby; ability state runs on
         // the host and rides snapshots to every client.
         public byte ClassId;            // PlayerClass (default Medic)
+        // Loadout primary (v1.20): index into Loadouts, picked in the
+        // menu. Persists across deaths like ClassId; host applies it on spawn.
+        public byte Loadout;
         public float AbilityCd;         // seconds of cooldown left
         public float AbilityT;          // seconds of active effect left
+
+        // Killstreaks (v1.20): kills since the last death and a bitmask of
+        // streaks already called this life. Both reset on death.
+        public byte StreakKills;
+        public byte StreakUsed;
 
         public float RespawnTimer;      // >0 while dead, counts down
         public float SpawnProtect;      // seconds of invulnerability left
@@ -101,6 +109,7 @@ namespace LastRing.Core
             Grenades = 0; Medkits = 0; Credits = 0;
             MedkitTimer = 0f;
             AbilityCd = 0f; AbilityT = 0f;   // ClassId persists (lobby pick)
+            StreakKills = 0; StreakUsed = 0;
             ClearDowned();
             ClearVehicle();
             RespawnTimer = 0f;
@@ -155,6 +164,8 @@ namespace LastRing.Core
         public event Action<Pickup> OnAirdropSpawned;                           // crate entering the zone
         public event Action<int, float> OnAirdropLanded;                        // crate id, ground y
         public event Action<PlayerState, int> OnItemBought;                     // buyer, offer index
+        public event Action<PlayerState, int, float, float> OnStreakUsed;       // player, streak, target x/z
+        public event Action<float, float> OnStrikeBoom;                         // airstrike explosion x/z
 
         /// <summary>A live grenade on the host sim (gravity + bounces).</summary>
         public sealed class GrenadeEntity
@@ -164,6 +175,17 @@ namespace LastRing.Core
             public float X, Y, Z;
             public float VX, VY, VZ;
             public float Fuse;
+        }
+
+        /// <summary>One scheduled airstrike: the owner's bombs land along a
+        /// short line at <see cref="X"/>/<see cref="Z"/>, one every
+        /// <see cref="Rules.StrikeStep"/> seconds after the whistle.</summary>
+        public sealed class StrikeEntity
+        {
+            public PlayerState Owner;
+            public float X, Z;
+            public float Start;      // MatchTime of the first bomb
+            public int Done;         // bombs already exploded
         }
 
         /// <summary>Footprint + top height of a solid the grenades can bounce
@@ -176,6 +198,15 @@ namespace LastRing.Core
 
         public readonly List<Solid> Solids = new List<Solid>();
         public readonly List<GrenadeEntity> Grenades = new List<GrenadeEntity>();
+        public readonly List<StrikeEntity> Strikes = new List<StrikeEntity>();
+
+        /// <summary>Seconds of UAV intel left per team (v1.20). Client copies
+        /// arrive in the snapshot; the minimap reveals enemies while > 0.</summary>
+        public float UavA, UavB;
+
+        public bool UavActive(Team t) =>
+            t == Team.Alpha ? UavA > 0f : t == Team.Bravo ? UavB > 0f : false;
+
         private int _nextGrenadeId = 1;
         private int _airdropSeq;              // crates dropped this match
         private float _nextAirdropAt;         // MatchTime of the next drop
@@ -734,6 +765,8 @@ namespace LastRing.Core
             Zone = new ZoneSim(Seed ^ ZoneSeedSalt);
             Vehicles.Clear();
             Pickups.Clear();
+            Strikes.Clear();
+            UavA = 0f; UavB = 0f;
             ResolveMarkers();
             foreach (var p in Players)
             {
@@ -746,6 +779,8 @@ namespace LastRing.Core
                     p.GunTier = 0;
                     if (Mode == MatchMode.GunGame)
                         p.Gun1 = WeaponInstance.Create(Rules.GunGameWeapon(0));
+                    else
+                        p.Gun1 = WeaponInstance.Create(Loadouts.Weapon(p.Loadout));
                     PlaceTdmSpawn(p, rng);
                 }
                 else PlaceSpawn(p, rng);
@@ -923,6 +958,11 @@ namespace LastRing.Core
         {
             MatchTime += dt;
 
+            // UAV intel burns down in real match time (the value syncs to
+            // clients through the snapshot so their minimap agrees).
+            if (UavA > 0f) UavA = Math.Max(0f, UavA - dt);
+            if (UavB > 0f) UavB = Math.Max(0f, UavB - dt);
+
             // Airdrops: host-scheduled crates parachuting into the zone.
             // (Clients only run Zone.Tick + TickPickups — they learn about
             // crates from the AirdropSpawned/landed events.)
@@ -1036,6 +1076,7 @@ namespace LastRing.Core
 
             TickGrenades(dt);
             TickVehicles(dt);
+            TickStrikes();
             if (Mode == MatchMode.Domination) TickDomination(dt);
 
             // Win checks
@@ -1260,9 +1301,15 @@ namespace LastRing.Core
             victim.ReloadTimer = 0f;
             victim.MedkitTimer = 0f;
             victim.ClearDowned();
+            // Killstreaks are per life: any death (enemy, bleed-out, zone)
+            // wipes the progress and the used-this-life mask.
+            victim.StreakKills = 0;
+            victim.StreakUsed = 0;
             if (killer != null && killer.Id != victim.Id)
             {
                 killer.Kills++;
+                if (Mode != MatchMode.GunGame && killer.StreakKills < 255)
+                    killer.StreakKills++;
                 killer.Credits += Rules.KillCredit; // kill → credit → shop
                 if (Mode == MatchMode.GunGame)
                 {
@@ -1304,7 +1351,7 @@ namespace LastRing.Core
                 p.Gun1 = WeaponInstance.Create(
                     Mode == MatchMode.GunGame
                         ? Rules.GunGameWeapon(p.GunTier)
-                        : WeaponId.Rifle);
+                        : Loadouts.Weapon(p.Loadout));
                 p.Gun2 = WeaponInstance.Empty();
                 p.ActiveSlot = 0;
                 p.ArmorLevel = 1;
@@ -1463,6 +1510,95 @@ namespace LastRing.Core
             p.Medkits--;
             p.MedkitTimer = Rules.MedkitChannel;
             return true;
+        }
+
+        /// <summary>Call a killstreak (v1.20). Host-authoritative: validates
+        /// the life's kill count and used mask, applies the effect and fires
+        /// <see cref="OnStreakUsed"/>. The airstrike target is clamped to
+        /// range and the arena so a client cannot shell the outfield.</summary>
+        public bool UseStreak(PlayerState p, int idx, float tx, float tz)
+        {
+            if (State != GameState.Playing || p == null || !p.Alive || p.Downed)
+                return false;
+            if (Mode == MatchMode.GunGame) return false;
+            if (!Streaks.Ready(idx, p.StreakKills, p.StreakUsed)) return false;
+            p.StreakUsed |= (byte)(1 << idx);
+
+            if (idx == Streaks.Uav)
+            {
+                if (p.Team == Team.Alpha) UavA = Math.Max(UavA, Streaks.UavSeconds);
+                else if (p.Team == Team.Bravo) UavB = Math.Max(UavB, Streaks.UavSeconds);
+                else return false;
+            }
+            else if (idx == Streaks.Supply)
+            {
+                var g = p.CurGun;
+                if (g != null && g.Base != WeaponId.None)
+                {
+                    g.Mag = g.MagSize;
+                    g.Reserve = Math.Max(g.Reserve, g.MagSize * 3);
+                }
+                p.ArmorLevel = Math.Max(p.ArmorLevel, 1);
+                p.ArmorHp = Rules.ArmorMaxHp[p.ArmorLevel];
+                p.Grenades = Math.Max(p.Grenades, 2);
+            }
+            else if (idx == Streaks.Strike)
+            {
+                float dx = tx - p.X, dz = tz - p.Z;
+                float d2 = dx * dx + dz * dz;
+                float max = Streaks.StrikeMaxRange;
+                if (d2 > max * max && d2 > 0.001f)
+                {
+                    float d = (float)Math.Sqrt(d2);
+                    tx = p.X + dx / d * max;
+                    tz = p.Z + dz / d * max;
+                }
+                float lim = Rules.MapHalfSize - 2f;
+                tx = Math.Max(-lim, Math.Min(lim, tx));
+                tz = Math.Max(-lim, Math.Min(lim, tz));
+                Strikes.Add(new StrikeEntity
+                {
+                    Owner = p,
+                    X = tx, Z = tz,
+                    Start = MatchTime + Streaks.StrikeDelay,
+                });
+            }
+            else return false;
+
+            OnStreakUsed?.Invoke(p, idx, tx, tz);
+            return true;
+        }
+
+        /// <summary>Run the scheduled airstrikes: one bomb every
+        /// <see cref="Streaks.StrikeStep"/> seconds, walking the line.</summary>
+        private void TickStrikes()
+        {
+            for (int i = Strikes.Count - 1; i >= 0; i--)
+            {
+                var s = Strikes[i];
+                while (s.Done < Streaks.StrikeBombs
+                       && MatchTime >= s.Start + s.Done * Streaks.StrikeStep)
+                {
+                    float off = (s.Done - (Streaks.StrikeBombs - 1) * 0.5f)
+                                * Streaks.StrikeSpacing;
+                    StrikeBoom(s.X + off, s.Z, s.Owner);
+                    s.Done++;
+                }
+                if (s.Done >= Streaks.StrikeBombs) Strikes.RemoveAt(i);
+            }
+        }
+
+        private void StrikeBoom(float x, float z, PlayerState owner)
+        {
+            OnStrikeBoom?.Invoke(x, z);
+            float r2 = Streaks.StrikeRadius * Streaks.StrikeRadius;
+            foreach (var p in Players)
+            {
+                if (!p.Alive || p.Downed || p.InVehicle) continue;
+                float dx = p.X - x, dz = p.Z - z;
+                if (dx * dx + dz * dz > r2) continue;
+                ApplyDamage(p, owner, Streaks.StrikeDamage);
+            }
         }
 
         /// <summary>Activate the player's class ability. Host-authoritative:

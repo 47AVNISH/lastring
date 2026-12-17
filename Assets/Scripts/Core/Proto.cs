@@ -23,8 +23,10 @@ namespace LastRing.Core
         EnterVehicle = 14,  // vehicleId
         ExitVehicle = 15,   // dismount
         Buy = 16,           // stationId, offerIndex — buy-station purchase
-        PickClass = 17,     // classId — lobby class pick
+        PickClass = 17,     // classId - lobby class pick
         UseAbility = 18,    // activate the class ability
+        PickLoadout = 19,   // loadout index - pre-match primary
+        UseStreak = 20,     // streak index, target x/z - call a killstreak
 
         // host → client
         Welcome = 32,       // assigned id, team, seed, player list
@@ -68,6 +70,8 @@ namespace LastRing.Core
                              // through (state itself rides the next snapshot)
         AbilityUsed = 26,    // playerId, classId — class ability activated
                              // (effect state itself rides the next snapshot)
+        StreakUsed = 27,     // playerId, streak, x, z — killstreak called
+                             // (UAV timer rides the snapshot)
     }
 
     /// <summary>Builds and parses wire messages. Pure C# (testable outside Unity).</summary>
@@ -307,6 +311,12 @@ namespace LastRing.Core
             public float AbilityT;   // seconds of active effect left
             public bool MedkitActive;
 
+            // Loadout primary (v1.20): Rules.Loadouts index, used on spawn.
+            public byte Loadout;
+
+            // Killstreaks (v1.20): kills this life + used-this-life mask.
+            public byte StreakKills, StreakUsed;
+
             // Vehicle seat (-1 = on foot). Mirrors the snapshot's vehicle
             // list so clients can hide/restore rider models uniformly.
             // (No field initializers: structs forbid them pre-C#10, and every
@@ -369,7 +379,8 @@ namespace LastRing.Core
             IReadOnlyList<SnapPlayer> players, IReadOnlyList<SnapGrenade> grenades = null,
             IReadOnlyList<SnapVehicle> vehicles = null,
             IReadOnlyList<SnapDomPoint> dom = null,
-            int domScoreA = 0, int domScoreB = 0)
+            int domScoreA = 0, int domScoreB = 0,
+            float uavA = 0f, float uavB = 0f)
         {
             var w = new ByteWriter();
             w.F32(matchTime);
@@ -408,6 +419,9 @@ namespace LastRing.Core
                 w.U8(p.VehicleId < 0 ? (byte)255 : (byte)p.VehicleId);
                 w.U8(p.VehicleSeat < 0 ? (byte)255 : (byte)p.VehicleSeat);
                 w.U8(p.GunTier);
+                w.U8(p.Loadout);
+                w.U8(p.StreakKills);
+                w.U8(p.StreakUsed);
             }
 
             // Domination state: three flags + the running score. Always
@@ -441,6 +455,8 @@ namespace LastRing.Core
                     w.F32(v.Yaw); w.F32(v.Speed); w.F32(v.Hp);
                     w.U8(v.Active ? (byte)1 : (byte)0);
                 }
+            w.F32(uavA);
+            w.F32(uavB);
             return Frame(Msg.Snapshot, w);
         }
 
@@ -449,13 +465,13 @@ namespace LastRing.Core
             out List<SnapVehicle> vehicles)
         {
             ReadSnapshot(p, out matchTime, out state, out players, out grenades,
-                out vehicles, out _, out _, out _);
+                out vehicles, out _, out _, out _, out _, out _);
         }
 
         public static void ReadSnapshot(byte[] p, out float matchTime, out GameState state,
             out List<SnapPlayer> players, out List<SnapGrenade> grenades,
             out List<SnapVehicle> vehicles, out List<SnapDomPoint> dom,
-            out int domScoreA, out int domScoreB)
+            out int domScoreA, out int domScoreB, out float uavA, out float uavB)
         {
             var r = new ByteReader(p);
             matchTime = r.F32();
@@ -499,6 +515,9 @@ namespace LastRing.Core
                 byte seat = r.U8();
                 sp.VehicleSeat = seat == 255 ? -1 : seat;
                 sp.GunTier = r.U8();
+                sp.Loadout = r.U8();
+                sp.StreakKills = r.U8();
+                sp.StreakUsed = r.U8();
                 players.Add(sp);
             }
 
@@ -532,6 +551,9 @@ namespace LastRing.Core
                     Active = r.U8() != 0,
                 });
             }
+
+            uavA = r.F32();
+            uavB = r.F32();
         }
 
         /* ---------------- Events ---------------- */
@@ -876,6 +898,35 @@ namespace LastRing.Core
             var w = new ByteWriter();
             w.U8(classId);
             return Frame(Msg.PickClass, w);
+        }
+
+        /// <summary>Pre-match loadout primary. The host validates the index
+        /// and the value rides back on the next snapshot.</summary>
+        public static byte[] PickLoadout(byte loadout)
+        {
+            var w = new ByteWriter();
+            w.U8(loadout);
+            return Frame(Msg.PickLoadout, w);
+        }
+
+        /// <summary>Call a killstreak. The host validates the earn state and
+        /// clamps the airstrike target; clients only send the intent.</summary>
+        public static byte[] UseStreak(byte streak, float x, float z)
+        {
+            var w = new ByteWriter();
+            w.U8(streak);
+            w.F32(x); w.F32(z);
+            return Frame(Msg.UseStreak, w);
+        }
+
+        public static byte[] EvStreakUsed(int playerId, byte streak, float x, float z)
+        {
+            var w = new ByteWriter();
+            w.U8((byte)EventKind.StreakUsed);
+            w.I32(playerId);
+            w.U8(streak);
+            w.F32(x); w.F32(z);
+            return Frame(Msg.Event, w);
         }
 
         /// <summary>Activate the class ability. Host-authoritative: silence

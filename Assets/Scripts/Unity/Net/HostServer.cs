@@ -394,10 +394,31 @@ namespace LastRing.Unity.Net
                     break;
                 }
 
+                case Msg.PickLoadout:
+                {
+                    // Pre-match primary; validated here so a modified client
+                    // cannot smuggle an out-of-range index into the sim.
+                    byte ld = new ByteReader(p).U8();
+                    if (ld < Loadouts.Count)
+                        c.Ps.Loadout = ld;
+                    break;
+                }
+
                 case Msg.UseAbility:
                     // OnAbilityUsed → WireHostEvents broadcasts EvAbilityUsed.
                     Sim.UseAbility(c.Ps);
                     break;
+
+                case Msg.UseStreak:
+                {
+                    // Killstreak call; UseStreak validates the life's progress
+                    // and the target before anything is committed.
+                    var r = new ByteReader(p);
+                    byte idx = r.U8();
+                    float sx = r.F32(), sz = r.F32();
+                    Sim.UseStreak(c.Ps, idx, sx, sz);
+                    break;
+                }
 
                 case Msg.Ping:
                 {
@@ -615,7 +636,7 @@ namespace LastRing.Unity.Net
                 }
 
                 Broadcast(Proto.Snapshot(Sim.MatchTime, Sim.State, list, null, vehs,
-                    dom, Sim.DomScoreA, Sim.DomScoreB));
+                    dom, Sim.DomScoreA, Sim.DomScoreB, Sim.UavA, Sim.UavB));
             }
 
             _zoneAcc += dt;

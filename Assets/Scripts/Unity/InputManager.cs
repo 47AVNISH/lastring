@@ -169,6 +169,7 @@ namespace LastRing.Unity
         public static int BuyQueued = -1;  // Alpha1-5 / menu row → offer index
         public static bool BuyMenuOpen;    // last frame: hint found a station
         public static bool AbilityQueued;  // C key / ability button press
+        public static int StreakQueued = -1; // Alpha6-8 / streak tile press
         public static bool FppQueued;      // V key: TPP/FPP view toggle
         public static bool PauseQueued;    // touch pause button press
         public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave / 4 customize
@@ -252,6 +253,7 @@ namespace LastRing.Unity
             EnterQueued = false;
             BuyQueued = -1;
             AbilityQueued = false;
+            StreakQueued = -1;
             PauseQueued = false;
             FppQueued = false;
             PauseChoice = 0;
@@ -304,6 +306,7 @@ namespace LastRing.Unity
                 GrenadeQueued = MedkitQueued = ReviveQueued = EnterQueued = false;
                 BuyQueued = -1;
                 AbilityQueued = false;
+                StreakQueued = -1;
                 FppQueued = false;
                 PauseQueued = false;
                 // Pause ate the gesture mid-touch: drop every tracked finger
@@ -365,6 +368,9 @@ namespace LastRing.Unity
             // Buy menu: keys 1-5 map straight into the offers array.
             for (int i = 0; i < Rules.BuyOffers.Length; i++)
                 if (Input.GetKeyDown(KeyCode.Alpha1 + i)) BuyQueued = i;
+            // Killstreaks: keys 6-8, clear of the buy rows.
+            for (int i = 0; i < Streaks.Count; i++)
+                if (Input.GetKeyDown(KeyCode.Alpha6 + i)) StreakQueued = i;
             Sprint = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             if (Sprint && Move.magnitude > 0.9f) { /* sprint while moving */ }
         }

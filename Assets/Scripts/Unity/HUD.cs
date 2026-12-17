@@ -37,6 +37,7 @@ namespace LastRing.Unity
         private Texture2D _scope;
         private bool _settingsOpen;
         private bool _lockerOpen;
+        private bool _loadoutOpen;
 
         // Map maker: selected palette entry (Palette = eraser), rotation for
         // the next piece, and the cached "cell already taken by the arena"
@@ -120,6 +121,7 @@ namespace LastRing.Unity
                 {
                     DrawWorldLabels();
                     DrawCombatHud(w, h);
+            DrawStreaks(w, h);
                     // The live touch cluster is hidden while paused/editing:
                     // the pause rows sit where the thumb controls were, and
                     // the layout editor draws its own outlined copy instead.
@@ -155,6 +157,11 @@ namespace LastRing.Unity
                 // mid-match).
                 if (_lockerOpen && _gm.Mode != AppMode.Menu) _lockerOpen = false;
                 if (_lockerOpen) DrawLocker(w, h);
+
+                // Loadout is the gameplay twin of the Locker: pick the spawn
+                // primary before hosting or joining.
+                if (_loadoutOpen && _gm.Mode != AppMode.Menu) _loadoutOpen = false;
+                if (_loadoutOpen) DrawLoadout(w, h);
             }
             finally
             {
@@ -193,15 +200,15 @@ namespace LastRing.Unity
             float yMap = yMode + 92f;
             float yGo = yMap + 46f;
             float yKit = yGo + 62f;
-            float yRooms = yKit + 56f;
+            float yRooms = yKit + 104f;
             float roomsBlock = rooms.Count > 0 ? 24f + rooms.Count * 58f : 24f;
             float formBottom = yRooms + roomsBlock + 52f;
             DrawPanel(new Rect(cx - bw * 0.5f - 24, formTop - 54,
                 bw + 48, formBottom - (formTop - 54)), 0.55f);
 
-            // While settings or the locker is open the menu beneath is
-            // display-only.
-            GUI.enabled = !_settingsOpen && !_lockerOpen;
+            // While settings, the locker or the loadout sheet is open the
+            // menu beneath is display-only.
+            GUI.enabled = !_settingsOpen && !_lockerOpen && !_loadoutOpen;
 
             // Name row: full width — the field needs the room on phones.
             GUI.Label(new Rect(cx - bw * 0.5f, yName, 74, 58), "NAME", _label);
@@ -253,12 +260,20 @@ namespace LastRing.Unity
             // Settings + Locker + map maker share a row. The map maker is the
             // only way a player's own cover reaches a match, so it lives on
             // the main menu rather than inside settings.
-            float third = (bw - 16f) / 3f;
-            if (Button(new Rect(cx - bw * 0.5f, yKit, third, 48f), "SETTINGS", _btnMode))
+            // Settings / Locker / Loadout / Map Maker in a 2x2 block. Four
+            // 89 px buttons in one row clipped their labels on desktop;
+            // two 186 px columns read cleanly. The row costs 46 px, which
+            // still leaves the room list inside the 720 px design height.
+            float yKit2 = yKit + 50f;
+            float half = (bw - 8f) * 0.5f;
+            if (Button(new Rect(cx - bw * 0.5f, yKit, half, 44f), "SETTINGS", _btnMode))
                 _settingsOpen = true;
-            if (Button(new Rect(cx - bw * 0.5f + third + 8f, yKit, third, 48f), "LOCKER", _btnMode))
+            if (Button(new Rect(cx - bw * 0.5f + half + 8f, yKit, half, 44f),
+                "LOCKER", _btnMode))
                 _lockerOpen = true;
-            if (Button(new Rect(cx - bw * 0.5f + (third + 8f) * 2f, yKit, third, 48f),
+            if (Button(new Rect(cx - bw * 0.5f, yKit2, half, 44f), "LOADOUT", _btnMode))
+                _loadoutOpen = true;
+            if (Button(new Rect(cx - bw * 0.5f + half + 8f, yKit2, half, 44f),
                 "MAP MAKER", _btnMode))
                 _gm.OpenMapEditor();
 
@@ -1832,11 +1847,11 @@ namespace LastRing.Unity
             hint.alignment = TextAnchor.MiddleCenter;
             hint.fontSize = 16;
             hint.normal.textColor = new Color(1f, 1f, 1f, 0.6f);
-            GUI.Label(new Rect(0, h * 0.045f + 46f, w, 24),
+            GUI.Label(new Rect(0, h * 0.045f + 64f, w, 24),
                 "TAKES EFFECT NEXT MATCH  ·  SAVED AUTOMATICALLY", hint);
 
             float x = w * 0.5f - 330f;
-            float y = 112f;
+            float y = 136f;
 
             // Optional imported bodies (CC0 grab3d.com). DEFAULT keeps the
             // shipped procedural soldier; a missing model falls back to it.
@@ -1921,6 +1936,167 @@ namespace LastRing.Unity
                     Settings.Save();
                     Sfx.Play("click", 0.6f);
                 }
+            }
+        }
+
+        /// <summary>Killstreak strip: three tiles under the score bar. Locked
+        /// tiles show the kills still needed, earned tiles say READY and are
+        /// tappable (or keys 6-8). Gun Game owns the gun, so no streaks
+        /// there — the gun ladder uses the same strip position.</summary>
+        private void DrawStreaks(float w, float h)
+        {
+            var local = _gm.Local;
+            if (local == null || _gm.Sim == null) return;
+            if (_gm.State != GameState.Playing) return;
+            if (_gm.Sim.Mode == MatchMode.GunGame) return;
+            if (!local.Alive || local.DisplayDowned) return;
+
+            int kills = local.DisplayStreakKills;
+            int used = local.DisplayStreakUsed;
+            const float tw = 130f, gap = 8f, th = 36f;
+            float total = Streaks.Count * tw + (Streaks.Count - 1) * gap;
+            float x = w * 0.5f - total * 0.5f;
+            float y = 108f;
+
+            var nameSt = new GUIStyle(_small);
+            nameSt.fontSize = 14;
+            nameSt.fontStyle = FontStyle.Bold;
+            var subSt = new GUIStyle(_small);
+            subSt.fontSize = 11;
+
+            for (int i = 0; i < Streaks.Count; i++)
+            {
+                var r = new Rect(x + i * (tw + gap), y, tw, th);
+                bool spent = (used & (1 << i)) != 0;
+                bool ready = !spent && kills >= Streaks.Kills[i];
+                DrawPanel(r, ready ? 0.92f : 0.45f);
+
+                string key = InputManager.TouchMode ? "" : (i + 6) + " ";
+                nameSt.normal.textColor = ready ? Accent
+                    : spent ? new Color(1f, 1f, 1f, 0.28f)
+                    : new Color(1f, 1f, 1f, 0.7f);
+                GUI.Label(new Rect(r.x + 4f, r.y + 1f, r.width - 8f, 20f),
+                    key + Streaks.Names[i], nameSt);
+
+                string sub = spent ? "USED"
+                    : ready ? "READY"
+                    : kills + "/" + Streaks.Kills[i];
+                subSt.normal.textColor = ready ? new Color(0.35f, 0.95f, 0.45f)
+                    : new Color(1f, 1f, 1f, 0.55f);
+                GUI.Label(new Rect(r.x + 4f, r.y + 18f, r.width - 8f, 16f), sub, subSt);
+
+                if (!spent)
+                {
+                    float prog = Mathf.Clamp01((float)kills / Streaks.Kills[i]);
+                    DrawRect(new Rect(r.x + 2f, r.yMax - 3f,
+                        (r.width - 4f) * prog, 2f),
+                        ready ? new Color(0.35f, 0.95f, 0.45f)
+                              : new Color(1f, 1f, 1f, 0.35f));
+                }
+
+                if (ready && GUI.Button(r, GUIContent.none, GUIStyle.none))
+                    _gm.UseStreak(i);
+            }
+        }
+
+        /* ================= loadout (spawn primary) ================= */
+
+        /// <summary>Pre-match primary picker. Persisted in
+        /// <see cref="Settings.LoadoutPrimary"/> and applied by the host on
+        /// spawn; the sheet is read-only during a match, like the Locker.</summary>
+        private void DrawLoadout(float w, float h)
+        {
+            Dim(0.88f);
+            GUI.Label(new Rect(0, h * 0.045f, w, 56), "LOADOUT", _title);
+            var hint = new GUIStyle(_small);
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.fontSize = 16;
+            hint.normal.textColor = new Color(1f, 1f, 1f, 0.6f);
+            GUI.Label(new Rect(0, h * 0.045f + 64f, w, 24),
+                "SPAWN PRIMARY  ·  SAVED AUTOMATICALLY", hint);
+
+            const float sw = 112f, gap = 8f, sh = 150f;
+            float total = Loadouts.Count * sw + (Loadouts.Count - 1) * gap;
+            float x = w * 0.5f - total * 0.5f;
+            float y = h * 0.22f;
+
+            var band = new[]
+            {
+                new Color(0.32f, 0.40f, 0.30f),
+                new Color(0.30f, 0.36f, 0.44f),
+                new Color(0.42f, 0.34f, 0.24f),
+                new Color(0.46f, 0.42f, 0.30f),
+                new Color(0.24f, 0.26f, 0.30f),
+            };
+
+            var nameSt = new GUIStyle(_small);
+            nameSt.fontSize = 18;
+            nameSt.fontStyle = FontStyle.Bold;
+            var statSt = new GUIStyle(_small);
+            statSt.fontSize = 12;
+            statSt.normal.textColor = new Color(1f, 1f, 1f, 0.7f);
+
+            for (int i = 0; i < Loadouts.Count; i++)
+            {
+                var r = new Rect(x + i * (sw + gap), y, sw, sh);
+                bool chosen = i == Settings.LoadoutPrimary;
+                DrawPanel(r, chosen ? 0.95f : 0.55f);
+                DrawRect(new Rect(r.x + 4f, r.y + 4f, r.width - 8f, 56f), band[i]);
+
+                // A tiny barrel/receiver silhouette so the cards read as
+                // weapons even on a small phone screen.
+                var gun = Loadouts.Weapon(i);
+                var def = Weapons.Get(gun);
+                float len = (r.width - 28f) * Mathf.Clamp(def.Range / 180f, 0.42f, 1f);
+                var steel = new Color(0.10f, 0.11f, 0.13f);
+                DrawRect(new Rect(r.x + 14f, r.y + 24f, len, 5f), steel);
+                DrawRect(new Rect(r.x + 14f, r.y + 20f, len * 0.34f, 13f), steel);
+                DrawRect(new Rect(r.x + 18f + len * 0.24f, r.y + 33f, 8f, 15f), steel);
+
+                GUI.Label(new Rect(r.x, r.y + 66f, r.width, 26f),
+                    Loadouts.Names[i], nameSt);
+                string stats = def.Pellets > 1
+                    ? $"{def.Damage:F0}×{def.Pellets} · {def.MagSize}"
+                    : $"{def.Damage:F0} DMG · {def.MagSize}";
+                GUI.Label(new Rect(r.x, r.y + 94f, r.width, 20f), stats, statSt);
+                GUI.Label(new Rect(r.x, r.y + 114f, r.width, 20f),
+                    Mathf.RoundToInt(60f / def.FireInterval) + " RPM", statSt);
+
+                if (chosen)
+                {
+                    var c = Accent;
+                    DrawRect(new Rect(r.x, r.y, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.yMax - 3f, r.width, 3f), c);
+                    DrawRect(new Rect(r.x, r.y, 3f, r.height), c);
+                    DrawRect(new Rect(r.xMax - 3f, r.y, 3f, r.height), c);
+                }
+
+                if (GUI.Button(r, GUIContent.none, GUIStyle.none))
+                {
+                    Settings.LoadoutPrimary = i;
+                    Settings.Save();
+                    Sfx.Play("click", 0.6f);
+                }
+            }
+
+            int sel = Loadouts.Clamp(Settings.LoadoutPrimary);
+            var desc = new GUIStyle(_small);
+            desc.fontSize = 17;
+            desc.normal.textColor = new Color(1f, 1f, 1f, 0.9f);
+            GUI.Label(new Rect(0, y + sh + 18f, w, 26),
+                Loadouts.Names[sel] + " — " + Loadouts.Desc[sel], desc);
+
+            var note = new GUIStyle(_small);
+            note.fontSize = 14;
+            note.normal.textColor = new Color(1f, 1f, 1f, 0.55f);
+            GUI.Label(new Rect(0, y + sh + 48f, w, 24),
+                "Applies to your spawn. Gun Game ignores it; loot, buys and pickups still override it.",
+                note);
+
+            if (Button(new Rect(w * 0.5f - 130, h * 0.72f, 260, 52), "BACK", _btnBig))
+            {
+                _loadoutOpen = false;
+                Sfx.Play("click", 0.6f);
             }
         }
 
@@ -2965,6 +3141,20 @@ namespace LastRing.Unity
             st.fontSize = 15;
             st.normal.textColor = new Color(1f, 1f, 1f, 0.7f);
             GUI.Label(new Rect(r.x + 6, r.y + r.height - 22, 60, 18), "N", st);
+
+            // Killstreak UAV: seconds of team intel left (v1.20).
+            var sim = _gm.Sim;
+            if (sim != null && _gm.Local != null && _gm.State == GameState.Playing
+                && sim.UavActive(_gm.Local.Team))
+            {
+                float left = _gm.Local.Team == Team.Alpha ? sim.UavA : sim.UavB;
+                var us = new GUIStyle(_small);
+                us.fontSize = 13;
+                us.alignment = TextAnchor.MiddleRight;
+                us.normal.textColor = new Color(0.45f, 0.95f, 1f);
+                GUI.Label(new Rect(r.x + r.width - 66, r.y + 4, 60, 18),
+                    "UAV " + Mathf.CeilToInt(left), us);
+            }
         }
 
         /// <summary>Buy-station menu: five fixed offers as rows under the
@@ -3095,7 +3285,9 @@ namespace LastRing.Unity
 
                 // Scout REVEAL: while a friendly scout's ability is active,
                 // enemies within range of that scout ping on my minimap.
+                // Killstreak UAV (v1.20) is a team-wide full-map reveal.
                 var myTeam = _gm.Local != null ? _gm.Local.Team : Team.Alpha;
+                bool uav = _gm.Sim.UavActive(myTeam);
                 Vector3 scoutPos = default;
                 bool haveScout = false;
                 if (_gm.Local != null && _gm.Local.Alive
@@ -3118,14 +3310,14 @@ namespace LastRing.Unity
                         break;
                     }
                 }
-                if (haveScout)
+                if (haveScout || uav)
                 {
                     foreach (var e in _gm.Remotes.Values)
                     {
                         if (e == null || !e.Alive || e.Team == myTeam) continue;
                         float ex = e.transform.position.x - scoutPos.x;
                         float ez = e.transform.position.z - scoutPos.z;
-                        if (ex * ex + ez * ez > Rules.RevealRangeSq) continue;
+                        if (!uav && ex * ex + ez * ez > Rules.RevealRangeSq) continue;
                         DrawDot(px, e.transform.position.x, e.transform.position.z,
                             half, new Color32(255, 70, 60, 255), 3);
                     }

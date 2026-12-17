@@ -49,6 +49,8 @@ namespace LastRing.Unity
         // Class + ability (v7): mirrored from snapshots on clients; on the
         // host Display* reads the authoritative State instead.
         public byte ClassId;
+        public byte StreakKills;   // snapshot mirror; State is authoritative
+        public byte StreakUsed;
         public float AbilityCd;
         public float AbilityT;
 
@@ -318,6 +320,8 @@ namespace LastRing.Unity
         public float DisplayArmorHp => State != null ? State.ArmorHp : ArmorHp;
         public int DisplayHelmet => State != null ? State.HelmetLevel : HelmetLevel;
         public byte DisplayClass => State != null ? State.ClassId : ClassId;
+        public byte DisplayStreakKills => State != null ? State.StreakKills : StreakKills;
+        public byte DisplayStreakUsed => State != null ? State.StreakUsed : StreakUsed;
         public float DisplayAbilityCd => State != null ? State.AbilityCd : AbilityCd;
         public float DisplayAbilityT => State != null ? State.AbilityT : AbilityT;
         public float DisplayMedkitLeft =>
@@ -382,6 +386,8 @@ namespace LastRing.Unity
             ClassId = sp.Class;
             AbilityCd = sp.AbilityCd;
             AbilityT = sp.AbilityT;
+            StreakKills = sp.StreakKills;
+            StreakUsed = sp.StreakUsed;
 
             // DBNO mirror.
             Downed = sp.Downed;

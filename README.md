@@ -91,7 +91,7 @@ roof machinery. Cars lean into turns and darken as their hull takes damage. See
 
 * **Battle Royale** - the full loop: loot, buy stations, vehicles, airdrops,
   DBNO revives and a shrinking zone; last team standing wins.
-* **Team Deathmatch** - fixed loadout, 2.5 s respawns, first team to 40
+* **Team Deathmatch** - your loadout primary, 2.5 s respawns, first team to 40
   eliminations; no zone and no ground loot.
 * **Domination** - three flags (A/B/C) with clear rings on every map. Stand
   in a ring to capture (7 s solo, faster with more bodies); every flag held
@@ -104,6 +104,19 @@ Respawn modes share the same no-loot, no-zone loop and hand every player a
 full-magazine loadout. The simulation still runs at a fixed 50 Hz; remote
 players are rendered on an interpolated clock (120 Hz browsers included), so
 a 50 Hz host looks smooth on a 120 Hz phone without raising network cost.
+
+## Loadouts and killstreaks
+
+The **LOADOUT** sheet (main menu) picks your spawn primary: rifle, SMG,
+shotgun, DMR or sniper. It applies to every mode except Gun Game, which owns
+the ladder; loot, buys and pickups still replace the gun mid-life.
+
+**Killstreaks** are earned per life and reset on death: **UAV** at 3 kills
+(reveals enemies on your team's minimap for 20 s), **SUPPLY** at 5 (refills
+magazine, reserve, vest and grenades) and **AIRSTRIKE** at 7 (five bombs walk
+a 10 m line across the aim point). Call them from the strip under the score
+bar, by tapping it on a phone, or with keys **6/7/8** on desktop. Gun Game
+has no streaks.
 
 **SOLO practice** fills both sides with host-driven bots (three teammates and
 four opponents) so any ruleset can be played alone. Bots move with wall

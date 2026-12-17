@@ -49,19 +49,19 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.19)
+## 2. Current build status (v1.20)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.19` |
-| Android `versionCode` | `20` |
-| Diag revision | `r10` |
-| Protocol | `10` (v10 adds the map-maker layout to `Welcome`) |
-| APK | `Builds/Android/LastRing.apk` (~16.7 MB) |
+| `bundleVersion` | `1.20` |
+| Android `versionCode` | `21` |
+| Diag revision | `r11` |
+| Protocol | `11` (v11 adds loadout/streak fields + UAV timers) |
+| APK | `Builds/Android/LastRing.apk` (~55.2 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
-| Core tests | 63/63 passing |
-| APK symbol check | 106/106 (`APK13_VERIFY_OK`) |
+| Core tests | 67/67 passing |
+| APK symbol check | 113/113 (`APK20_VERIFY_OK`) |
 
 ### 2.1 Feature inventory
 
@@ -72,10 +72,11 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
   building with a roof deck, gantry, container yard) that is 180° rotationally
   symmetric.
 - Battle Royale: loot with rarity/attachments, armour, helmets, grenades, medkits, credits, DBNO + revives, vehicles, airdrops, buy stations, 4 classes, shrinking zone.
-- TDM: fixed loadout, 2.5 s respawns, first to 40, 7-minute cap.
+- TDM: chosen loadout primary, 2.5 s respawns, first to 40, 7-minute cap.
 - Domination: 3 flags, capture rings, 1 pt/flag/s, first to 200, 8-minute cap.
 - Gun Game: 6-step ladder, pistol kill ends the match, tier persists through death.
 - Touch controls, gamepad-free desktop controls, gyro aim, ADS with per-weapon reticles, FPP/TPP toggle, settings, locker/skins, HUD customiser, pause, results/scoreboard.
+- **Loadouts & killstreaks (v1.20):** a menu loadout picks the spawn primary (rifle/SMG/shotgun/DMR/sniper; Gun Game ignores it) and three scorestreaks (UAV 3 kills, supply 5, airstrike 7) reset on death and are called from the HUD or keys 6–8.
 - **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
 - **In-game map maker**: per-arena 2 m grid, eight-piece palette (incl. a walk-through doorway and a thin pillar), tap/drag placement, undo/redo per stroke, clipboard share codes (`COPY`/`IMPORT`), 240-piece budget, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
 - **Progression**: per-match XP (kills, damage, result), 50 levels, ten rank bands, local profile in `PlayerPrefs`, menu badge + XP bar, itemised results payout and level-up callout; solo plays the same results screen.
@@ -250,6 +251,8 @@ Fields worth knowing (`MatchSim.cs`):
 - Survivability: `Hp`, `ArmorLevel`, `ArmorHp`, `HelmetLevel`, `Downed`, `BleedLeft`, `ReviveProgress`, `RespawnTimer`, `SpawnProtect`.
 - Economy: `Credits`, `Grenades`, `Medkits`.
 - Class: `ClassId`, `AbilityCd`, `AbilityT`.
+- Loadout: `Loadout` (primary index; persists across deaths).
+- Killstreaks: `StreakKills` (this life), `StreakUsed` (bitmask this life).
 - Mode: `GunTier` (Gun Game ladder index).
 - Stats: `Kills`, `Deaths`, `DamageDealt`.
 - Vehicle: `VehicleId`, `VehicleSeat` (`-1` = on foot).
@@ -267,6 +270,7 @@ Fields worth knowing (`MatchSim.cs`):
 - DBNO: `Down`, `StartRevive`, `FinishRevive`, `BleedOut`.
 - Vehicles: `TryEnterVehicle`, `ExitVehicle`, `TickVehicles`.
 - Classes: `UseAbility`, `TickAbilities`.
+- Loadouts & streaks: `UseStreak`, `TickStrikes`; per-team UAV timers `UavA`/`UavB`.
 - Mode logic: `TickDomination`, `TickGunGame`, `PlaceTdmSpawn`, `NearDomPoint`.
 
 **Mode branching** is centralised:
@@ -317,7 +321,9 @@ Hit geometry is **Unity-side** (the client's raycast). The sim only receives an 
 
 - **DBNO:** lethal *player* damage downs instead of kills in BR; 20 s bleed-out; 5 s revive channel; any damage while downed finishes; zone is instantly lethal when downed. Downed players can only crawl.
 - **Vehicles:** 5 hulls, 600 HP, 4 seats, seat 1 drives; mounted players cannot shoot/heal/revive/loot; ram damage up to 40; explosion ejects + 55 blast damage; wreck persists.
-- **Classes:** Medic (instant +40 self, +30 allies in 6 m), Scout (reveal enemies within 25 m for 6 s), Breacher (×1.5 damage for 6 s), Sprinter (+35% speed for 6 s). 40–45 s cooldowns.
+- **Classes:** Medic (instant +40 self, +30 allies in 6 m), Scout (reveal enemies within 25 m for 6 s), Breacher (+/-1.5 damage for 6 s), Sprinter (+35% speed for 6 s). 40-45 s cooldowns.
+- **Loadouts (v1.20):** `Loadouts.Weapon(idx)` picks the primary handed out by `Respawn` / `BeginMatch`: rifle, SMG, shotgun, DMR, sniper. The menu writes `Settings.LoadoutPrimary`; the host stamps it on its own `PlayerState` and a client sends `PickLoadout` after `Welcome`. Gun Game always overwrites the spawn gun with the ladder; loot, buys and pickups still replace it mid-life.
+- **Killstreaks (v1.20):** kills since the last death gate UAV (3), SUPPLY (5) and AIRSTRIKE (7). `UseStreak` is host-authoritative: it validates the count and a per-life used mask, applies the effect and fires `OnStreakUsed`. UAV is a per-team 20 s timer synced in the snapshot and read by the minimap; SUPPLY refills mag/reserve, vest and grenades; AIRSTRIKE schedules five bombs along a 10 m line 1.4 s after the call, each damaging a 5.5 m radius (danger close). Every death wipes kills and used; Gun Game has no streaks.
 
 ---
 
@@ -339,12 +345,12 @@ Hit geometry is **Unity-side** (the client's raycast). The sim only receives an 
 
 | Range | Direction | Examples |
 |---|---|---|
-| 1–18 | client → host | `Hello`, `ClientState`, `Fire`, `Reload`, `SwitchSlot`, `StartMatch`, `PickupCollect`, `Leave`, `Ping`, `ThrowGrenade`, `UseMedkit`, `Revive`, `VehicleInput`, `EnterVehicle`, `ExitVehicle`, `Buy`, `PickClass`, `UseAbility` |
+| 1-20 | client -> host | `Hello`, `ClientState`, `Fire`, `Reload`, `SwitchSlot`, `StartMatch`, `PickupCollect`, `Leave`, `Ping`, `ThrowGrenade`, `UseMedkit`, `Revive`, `VehicleInput`, `EnterVehicle`, `ExitVehicle`, `Buy`, `PickClass`, `UseAbility`, `PickLoadout`, `UseStreak` |
 | 32–38 | host → client | `Welcome`, `PlayerJoined`, `PlayerLeft`, `Snapshot`, `Event`, `Pong`, `Error` |
 
-Events (`Event` message, sub-type 1–26) are one-shot notifications: `Damaged`, `Killed`, `Respawned`, `MatchStarted`, `MatchEnded`, `ZoneUpdate`, `PickupTaken`, `SlotSwitched`, `Reloaded`, `Countdown`, `StateChanged`, `Fired`, `GrenadeThrown`, `GrenadeExploded`, `MedkitStarted`, `ArmorBroke`, `Downed`, `Revived`, `ReviveState`, `VehicleEnter`, `VehicleExit`, `VehicleDestroyed`, `AirdropSpawned`, `AirdropLanded`, `ItemBought`, `AbilityUsed`.
+Events (`Event` message, sub-type 1-27) are one-shot notifications: `Damaged`, `Killed`, `Respawned`, `MatchStarted`, `MatchEnded`, `ZoneUpdate`, `PickupTaken`, `SlotSwitched`, `Reloaded`, `Countdown`, `StateChanged`, `Fired`, `GrenadeThrown`, `GrenadeExploded`, `MedkitStarted`, `ArmorBroke`, `Downed`, `Revived`, `ReviveState`, `VehicleEnter`, `VehicleExit`, `VehicleDestroyed`, `AirdropSpawned`, `AirdropLanded`, `ItemBought`, `AbilityUsed`, `StreakUsed`.
 
-### 5.4 Snapshot layout (v9)
+### 5.4 Snapshot layout (v11)
 
 Written at 20 Hz by `HostServer.WriteSnapshot`, read by `ClientNet`/`GameManager`:
 
@@ -364,7 +370,8 @@ u8   playerCount
     u8 classId, f32 abilityCd, f32 abilityT, u8 medkitActive,
     u8 downed, u8 bleedPct, u8 revivePct,
     u8 vehicleId (255 = none), u8 vehicleSeat (255 = none),
-    u8 gunTier
+    u8 gunTier,
+    u8 loadout, u8 streakKills, u8 streakUsed
 u8   domCount (0 unless Domination)
   per flag: u8 owner, u8 progress (0..100), u8 capturingTeam
 i32  domScoreAlpha, domScoreBravo
@@ -373,6 +380,7 @@ u8   grenadeCount
 u8   vehicleCount
   per vehicle: id, x, y, z, yaw, hp, driverId, seats…
 zone { cx, cz, radius, phase, shrinking, timer }
+f32  uavSecondsAlpha, uavSecondsBravo
 ```
 
 Team is **not** in the player row; it arrives once in `Welcome`/`PlayerJoined`. Weapon inventory is sent in full so the HUD can draw both slots without extra messages.
@@ -549,7 +557,7 @@ module assembler nor the rooftop-prop pass touches it again.
 
 All UI is `OnGUI` with a design canvas of **1280×720**, scaled by `HudLayout.Scale`, translated by `HudLayout.SafeOriginPx` so notches don't cover buttons. Touch hit-testing uses the same `HudLayout` conversion (`PxToGui`), which is why buttons and taps agree.
 
-Screens: menu, host/client lobby, class picker, pause, settings, locker, HUD editor, combat HUD, buy menu, scoreboard, results, connecting.
+Screens: menu, host/client lobby, class picker, pause, settings, locker, loadout, HUD editor, combat HUD (with the killstreak strip), buy menu, scoreboard, results, connecting.
 
 Combat HUD pieces: top bar (scores/timer/mode line), compass, Domination flag chips, Gun Game ladder, minimap, weapon slots, utility buttons, kill feed, banners/toasts, damage indicators, hitmarker, zone status, world labels, touch controls.
 
@@ -1006,7 +1014,7 @@ the newcomer writes `lastring_diag_<ticks>.log` beside it instead of going
 silent.
 
 ```
-# rev=r10 v1.19 cols=612 phys=0 err=none
+# rev=r11 v1.20 cols=612 phys=0 err=none
 # scr=1920x1080 sa=0,0,1920,1080 sc=1.50 g=1280x720 so=0,0 touch=0 gyro=0 gyros=False gy=0 inv=False gyr=0/0 mode=3 map=2 fps=60 hz=60 hudc=1 huds=1
 12.3 rev=r10 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 rc=0.0 dp=15 bl=12 ml=4 lv=3 xp=164 ping=-1 bs=0 bt=2 x=-42.1 z=-2.9 Host Playing
 ```
@@ -1019,6 +1027,9 @@ silent.
 - `ml` → map-maker pieces applied to the arena; `lv`/`xp` → the local profile; `ping` → client round-trip in ms (`-1` on the host or before the first Pong).
 - `gyr` → applied gyro yaw/pitch; `gyros` → sensor availability.
 - `hz` → display refresh; `fps` → measured.
+- `sk` → streak kills / used mask (`7/4` = 7 kills, airstrike used); `ua` → UAV seconds left for the local team.
+- `gun` → `kit:blasterX` when the imported blaster loaded, `proc` for the fallback; `body` → `proc` or `char:<rig>` for the Locker body.
+- Solo-only QA keys: **F9** ends the practice round, **F10** grants full streak progress.
 
 ### 9.4 Soak scripts
 
@@ -1062,6 +1073,8 @@ Menu coordinates (GUI units at 1280×720): mode row 1 `y≈297`, mode row 2 `y�
 | Add a weapon | `WeaponId`, `Weapons.Def`, `Get()`, `RollableCount`, `Skins` colours, `PlayerVisual` model, `HUD` reticle, tests |
 | Add a pickup type | `Rules.LootKind`, `MatchSim` spawn/collect, `Proto` snapshot row, `WorldBuilder` visual, `HUD` label |
 | Add a class | `Rules.PlayerClass`, `MatchSim.UseAbility`, `HUD` picker, `Proto` class id, tests |
+| Add a killstreak | `Rules.Streaks` (name/threshold), `MatchSim.UseStreak` + `TickStrikes`, `HUD.DrawStreaks`, `Proto` (index/target), tests |
+| Add a loadout primary | `Loadouts` in `Rules.cs`, `MatchSim.Respawn`/`BeginMatch`, `HUD.DrawLoadout`, tests |
 | Change HUD layout | `HUD.cs` + `HudLayout`; keep draw and hit-test in sync |
 | Change touch button positions | `HudLayout` constants, `HUD.DrawTouchControls`, `InputManager` hit-tests |
 | Change menu flow | `HUD.DrawMenu`, `DrawHostLobby`, `GameManager.HostGame/JoinGame/BackToMenu` |

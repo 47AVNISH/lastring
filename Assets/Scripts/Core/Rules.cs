@@ -165,6 +165,74 @@ namespace LastRing.Core
     /// CODM class formula, no copied names.</summary>
     public enum PlayerClass : byte { Medic = 0, Scout = 1, Breacher = 2, Sprinter = 3 }
 
+    /// <summary>Pre-match loadout primaries (v1.20). Index 0 is the shipped
+    /// rifle, so an unset loadout cannot change the game. The chosen weapon
+    /// is what a player spawns with in every mode except Gun Game, where the
+    /// ladder owns the gun. Loot, buys and pickups still override it.</summary>
+    public static class Loadouts
+    {
+        public const int Count = 5;
+
+        public static readonly string[] Names =
+        { "RIFLE", "SMG", "SHOTGUN", "DMR", "SNIPER" };
+
+        public static readonly string[] Desc =
+        {
+            "Balanced automatic · 30 rounds",
+            "Fastest fire · close range",
+            "Eight pellets · brutal up close",
+            "Hard semi-auto · long lanes",
+            "One heavy shot · hold the line",
+        };
+
+        public static WeaponId Weapon(int idx)
+        {
+            switch (idx)
+            {
+                case 1: return WeaponId.Smg;
+                case 2: return WeaponId.Shotgun;
+                case 3: return WeaponId.Dmr;
+                case 4: return WeaponId.Sniper;
+                default: return WeaponId.Rifle;
+            }
+        }
+
+        public static int Clamp(int idx) =>
+            idx < 0 ? 0 : idx >= Count ? Count - 1 : idx;
+    }
+
+    /// <summary>Killstreaks (v1.20): earned by kills in one life, called from
+    /// the HUD or keys 6-8. Gun Game disables them; every death wipes the
+    /// progress. Numbers are tuned for a 4v4 respawn match, not copied.</summary>
+    public static class Streaks
+    {
+        public const int Count = 3;
+        public const int Uav = 0, Supply = 1, Strike = 2;
+
+        public static readonly string[] Names = { "UAV", "SUPPLY", "AIRSTRIKE" };
+        public static readonly string[] Desc =
+        {
+            "Reveal enemies on your team's minimap",
+            "Refill ammo, vest and grenades",
+            "Bomb the area you are aiming at",
+        };
+        public static readonly byte[] Kills = { 3, 5, 7 };
+
+        public const float UavSeconds = 20f;
+        public const float StrikeDelay = 1.4f;   // whistle → first bomb
+        public const float StrikeStep = 0.22f;   // spacing between bombs
+        public const int StrikeBombs = 5;
+        public const float StrikeSpacing = 2.6f; // metres between bomb points
+        public const float StrikeRadius = 5.5f;
+        public const float StrikeDamage = 55f;
+        public const float StrikeMaxRange = 80f;
+
+        /// <summary>Bit test for a life's earned-and-unused streaks.</summary>
+        public static bool Ready(int idx, int kills, int usedMask) =>
+            idx >= 0 && idx < Count && (usedMask & (1 << idx)) == 0
+            && kills >= Kills[idx];
+    }
+
     /// <summary>Static definition of one class (Rules.Classes).</summary>
     public sealed class ClassDef
     {
@@ -564,7 +632,7 @@ namespace LastRing.Core
         public const float InterpDelay = 0.10f;        // remote-player buffer
         public const float SnapshotPeriod = 1f / SnapshotHz;
         public const float ClientTimeout = 6f;
-        public const int ProtocolVersion = 10;        // v10: map layout in Welcome
+        public const int ProtocolVersion = 11;        // v11: loadout + killstreak fields
         public const string GameName = "LastRing";
     }
 

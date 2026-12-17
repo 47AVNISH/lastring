@@ -556,7 +556,15 @@ namespace LastRing.Unity
                 && Input.GetKeyDown(KeyCode.F9))
                 Sim.EndMatch(MyTeam, EndReason.TimeLimit);
 
+            // Solo-only QA: grant full killstreak progress so the strip and
+            // airstrike can be exercised without farming bots.
+            if (Solo && Mode == AppMode.Host && Sim != null
+                && State == GameState.Playing && Local?.State != null
+                && Input.GetKeyDown(KeyCode.F10))
+                Local.State.StreakKills = 7;
+
             DiagTick(dt);
+            TickStreakFx();
 
             // Lock only during live play: a locked cursor pins
             // Input.mousePosition to the window centre, which would make
@@ -641,7 +649,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r10"; // v1.19: map maker 2 + progress
+        private const string DiagRev = "r11"; // v1.20: map maker 3, locker body, loadout, streaks
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -838,6 +846,8 @@ namespace LastRing.Unity
                     $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
                     $"ml={WorldBuilder.LayoutPieces} mc={MapLayout.Count} " +
                     $"gun={PlayerVisual.LastGun} body={PlayerVisual.LastBody} " +
+                    $"sk={Local.DisplayStreakKills}/{Local.DisplayStreakUsed} " +
+                    $"ua={(Sim != null ? Mathf.CeilToInt(MyTeam == Team.Alpha ? Sim.UavA : Sim.UavB) : 0)} " +
                     $"lv={Profile.Level} xp={Profile.Xp} ping={PingMs} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
@@ -1036,6 +1046,7 @@ namespace LastRing.Unity
 
             Local = LocalPlayer.Create(ps.Id, PlayerName, ps.Team, isHost: true, root: _playersRoot);
             Local.State = ps;
+            ps.Loadout = (byte)Settings.LoadoutPrimary;
             PlaceInLobby(ps.Id, out float lx, out float lz, out float lyaw);
             Local.Teleport(lx, 0f, lz, lyaw);
             ps.X = lx; ps.Z = lz; ps.Yaw = lyaw;
@@ -1750,7 +1761,13 @@ namespace LastRing.Unity
                     Team = r.team,
                     Alive = true,
                     Hp = Rules.PlayerMaxHp,
+                    Loadout = r.id == id ? (byte)Settings.LoadoutPrimary : (byte)0,
                 });
+
+            // Tell the host which primary the menu picked. Late: the Welcome
+            // handshake has completed, so the host has a connection + state
+            // and can store it before the countdown ends.
+            Net?.Send(Proto.PickLoadout((byte)Settings.LoadoutPrimary));
 
             Status = "Connected";
             _reconnecting = false;
@@ -1770,10 +1787,12 @@ namespace LastRing.Unity
         {
             Proto.ReadSnapshot(p, out float matchTime, out GameState st,
                 out var players, out var grenades, out var vehicles,
-                out var dom, out int domA, out int domB);
+                out var dom, out int domA, out int domB,
+                out float uavA, out float uavB);
             MatchTime = matchTime;
             DomScoreA = domA;
             DomScoreB = domB;
+            if (Sim != null) { Sim.UavA = uavA; Sim.UavB = uavB; }
             for (int i = 0; i < 3; i++)
             {
                 DomOwner[i] = i < dom.Count ? dom[i].Owner : (byte)255;
@@ -1911,6 +1930,7 @@ namespace LastRing.Unity
                     }
                     ClearGrenadeVisuals();
                     ClearVehicleVisuals();
+                    _strikeFx.Clear();
                     KillFeed.Clear();
                     Stats.Clear();
                     ElimTimer = 0f;
@@ -2180,6 +2200,15 @@ namespace LastRing.Unity
                     int pid = r.I32();
                     byte cls = r.U8();
                     AbilityFeedback(pid, cls);
+                    break;
+                }
+
+                case EventKind.StreakUsed:
+                {
+                    int pid = r.I32();
+                    byte idx = r.U8();
+                    float x = r.F32(), z = r.F32();
+                    StreakFeedback(pid, idx, x, z, isHost: false);
                     break;
                 }
             }
@@ -2573,6 +2602,15 @@ namespace LastRing.Unity
                 Server.Broadcast(Proto.EvAbilityUsed(p.Id, cls));
                 AbilityFeedback(p.Id, cls);
             };
+
+            Sim.OnStreakUsed += (p, idx, x, z) =>
+            {
+                Server.Broadcast(Proto.EvStreakUsed(p.Id, (byte)idx, x, z));
+                StreakFeedback(p.Id, idx, x, z, isHost: true);
+            };
+
+            Sim.OnStrikeBoom += (x, z) =>
+                SpawnBoom(new Vector3(x, 1.1f, z));
 
             Sim.OnHeal += (p, amount) =>
             {
@@ -3241,6 +3279,14 @@ namespace LastRing.Unity
                 ToggleAbility();
             }
 
+            // Killstreaks: keys 6-8 or the HUD tiles queue an index.
+            if (InputManager.StreakQueued >= 0)
+            {
+                int streak = InputManager.StreakQueued;
+                InputManager.StreakQueued = -1;
+                UseStreak(streak);
+            }
+
             // Downed (DBNO): crawl only — no fire, reload, swap, throw, heal.
             if (Local.DisplayDowned) { ConsumeQueues(); return; }
 
@@ -3331,6 +3377,7 @@ namespace LastRing.Unity
             InputManager.EnterQueued = false;
             InputManager.BuyQueued = -1;
             InputManager.AbilityQueued = false;
+            InputManager.StreakQueued = -1;
         }
 
         /// <summary>Nearest downed teammate within revive reach (for the
@@ -3416,6 +3463,91 @@ namespace LastRing.Unity
             else
                 Net?.Send(Proto.PickClass((byte)cls));
             Sfx.Play("click", 0.5f);
+        }
+
+        /// <summary>Call a killstreak. Host: applied + broadcast from
+        /// WireHostEvents; client: send the intent with the current aim point
+        /// (the host re-validates and clamps it).</summary>
+        public void UseStreak(int idx)
+        {
+            if (State != GameState.Playing || Local == null || Local.State == null)
+                return;
+            if (idx < 0 || idx >= Streaks.Count) return;
+            StreakTarget(out float tx, out float tz);
+            if (Mode == AppMode.Host)
+            {
+                if (Sim != null) Sim.UseStreak(Local.State, idx, tx, tz);
+            }
+            else
+            {
+                Net?.Send(Proto.UseStreak((byte)idx, tx, tz));
+            }
+            Sfx.Play("click", 0.6f);
+        }
+
+        /// <summary>Ground point under the crosshair (airstrike target).
+        /// Falls back to 45 m straight ahead when aiming at the sky.</summary>
+        private void StreakTarget(out float x, out float z)
+        {
+            x = Local != null ? Local.transform.position.x : 0f;
+            z = Local != null ? Local.transform.position.z : 0f;
+            var cam = _rig != null ? _rig.transform
+                : (Camera.main != null ? Camera.main.transform : null);
+            if (cam == null) return;
+            if (Physics.Raycast(cam.position, cam.forward, out var hit, 300f,
+                    ~((1 << 8) | (1 << 9)), QueryTriggerInteraction.Ignore))
+            {
+                x = hit.point.x;
+                z = hit.point.z;
+            }
+            else
+            {
+                x += cam.forward.x * 45f;
+                z += cam.forward.z * 45f;
+            }
+        }
+
+        /// <summary>Feedback + client-side airstrike booms. The host gets one
+        /// OnStrikeBoom callback per bomb, so it must not schedule a second
+        /// cosmetic run; clients only have the single used event.</summary>
+        private void StreakFeedback(int playerId, int idx, float x, float z, bool isHost)
+        {
+            if (idx < 0 || idx >= Streaks.Count) return;
+            string nm = Streaks.Names[idx];
+            if (playerId == MyId)
+            {
+                Banner(nm + (idx == Streaks.Strike ? "  INBOUND" : "  ONLINE"), 1.8f);
+                Sfx.Play("start", 0.7f);
+            }
+            else if (playerId >= 0)
+                AddKillFeed(NameOf(playerId) + "  ·  " + nm);
+
+            if (idx == Streaks.Strike && !isHost) ScheduleStrike(x, z);
+        }
+
+        private readonly List<(float t, float x, float z)> _strikeFx =
+            new List<(float, float, float)>();
+
+        private void ScheduleStrike(float x, float z)
+        {
+            float t0 = Time.time + Streaks.StrikeDelay;
+            for (int i = 0; i < Streaks.StrikeBombs; i++)
+            {
+                float off = (i - (Streaks.StrikeBombs - 1) * 0.5f)
+                            * Streaks.StrikeSpacing;
+                _strikeFx.Add((t0 + i * Streaks.StrikeStep, x + off, z));
+            }
+        }
+
+        private void TickStreakFx()
+        {
+            for (int i = _strikeFx.Count - 1; i >= 0; i--)
+            {
+                var s = _strikeFx[i];
+                if (Time.time < s.t) continue;
+                SpawnBoom(new Vector3(s.x, 1.1f, s.z));
+                _strikeFx.RemoveAt(i);
+            }
         }
 
         /// <summary>Activate the class ability (C key / touch button).

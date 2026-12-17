@@ -28,6 +28,9 @@ namespace LastRing.Unity
         public static int SkinVehicle;
         public static int SkinCharacter;   // 0 = procedural soldier; 1..3 optional bodies
 
+        /// <summary>Loadout primary index (Loadouts) used on spawn.</summary>
+        public static int LoadoutPrimary;
+
         public static void Load()
         {
             SensTouch = Mathf.Clamp(PlayerPrefs.GetFloat("set.sensTouch", 0.14f), 0.05f, 0.35f);
@@ -43,6 +46,8 @@ namespace LastRing.Unity
             SkinWeapon = Mathf.Clamp(PlayerPrefs.GetInt("set.skinWeapon", 0), 0, Skins.WeaponCount - 1);
             SkinVehicle = Mathf.Clamp(PlayerPrefs.GetInt("set.skinVehicle", 0), 0, Skins.VehicleCount - 1);
             SkinCharacter = Mathf.Clamp(PlayerPrefs.GetInt("set.skinChar", 0), 0, Skins.CharCount - 1);
+            LoadoutPrimary = LastRing.Core.Loadouts.Clamp(
+                PlayerPrefs.GetInt("set.loadout", 0));
             Apply();
         }
 
@@ -61,6 +66,7 @@ namespace LastRing.Unity
             PlayerPrefs.SetInt("set.skinWeapon", SkinWeapon);
             PlayerPrefs.SetInt("set.skinVehicle", SkinVehicle);
             PlayerPrefs.SetInt("set.skinChar", SkinCharacter);
+            PlayerPrefs.SetInt("set.loadout", LoadoutPrimary);
             PlayerPrefs.Save();
             Apply();
         }
