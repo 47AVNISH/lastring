@@ -137,7 +137,7 @@ namespace LastRing.Unity
             return go;
         }
 
-        /// <summary>Like <see cref="Spawn"/> but re-centres the model on the
+        /// <summary>Like <see cref="Spawn(string, Transform, Vector3, float, float, Fit, float)"/> but re-centres the model on the
         /// requested point using its measured bounds. Imported kit pieces do
         /// not agree on where their pivot sits (a facade tile is authored
         /// corner-first, a roof centre-first), and a building placed by pivot
@@ -152,6 +152,97 @@ namespace LastRing.Unity
             go.transform.position += new Vector3(pos.x - b.center.x, 0f,
                 pos.z - b.center.z);
             return go;
+        }
+
+        /// <summary>Spawn a hand prop with its **longest horizontal axis
+        /// rotated onto +Z** (a gun's barrel axis in this project), then fit
+        /// that length to <paramref name="target"/>. Imported guns are authored
+        /// facing wherever the artist felt like - Kenney's blasters are wide,
+        /// Quaternius' are long - so guessing a yaw per pack is a bug farm.
+        /// The caller re-measures to place the muzzle.</summary>
+        public static GameObject SpawnBarrelForward(string key, Transform parent,
+            Vector3 pos, float target)
+        {
+            var src = Get(key);
+            if (src == null) return null;
+            var go = Object.Instantiate(src, parent);
+            go.name = "model_" + key;
+            StripPhysics(go);
+
+            var rs = go.GetComponentsInChildren<Renderer>();
+            if (rs.Length == 0) { Object.Destroy(go); return null; }
+
+            var b = BoundsOf(rs);
+            // Measured off the FBX (Vertices arrays): every Kenney blaster is
+            // long on Z with the muzzle at -Z once imported, which pointed the
+            // barrel back at the player in first person (we saw the bore).
+            // 180° about Y sends the muzzle to +Z. An X-long import is turned
+            // from +X onto +Z instead.
+            go.transform.rotation = Quaternion.Euler(0f,
+                b.size.x > b.size.z ? -90f : 180f, 0f);
+            b = BoundsOf(rs);
+            float len = Mathf.Max(0.0001f, b.size.z);
+            go.transform.localScale *= target / len;
+            b = BoundsOf(rs);
+            // Centre it in X/Z, sit it on its lowest point, at the requested spot.
+            go.transform.position = pos + new Vector3(-b.center.x, -b.min.y, -b.center.z);
+            return go;
+        }
+
+        /// <summary>Paint every renderer with one flat material. Kenney's kit
+        /// ships a single grey material and relies on vertex colours, which the
+        /// Standard shader ignores - so without this a "minigun" imports as a
+        /// white toy. Assigns the whole sharedMaterials array: an FBX renderer
+        /// with several submeshes keeps its original materials in slots 1..n
+        /// if you only set sharedMaterial (that is why the first blaster pass
+        /// still showed Kenney's purple paint on the body).</summary>
+        public static void RecolourUniform(GameObject go, Color c)
+        {
+            var mat = Fx.Std(c);
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                var mats = r.sharedMaterials;
+                for (int i = 0; i < mats.Length; i++) mats[i] = mat;
+                r.sharedMaterials = mats;
+            }
+        }
+
+        /// <summary>Two-tone tactical repaint for a multi-material kit gun:
+        /// coloured (saturated) submeshes become the receiver colour, neutral
+        /// grey metal parts become shaded metal. This keeps the model's
+        /// panel break-up while replacing toy colours with a proper gunmetal
+        /// silhouette (rarity pickups still pass a tinted body colour).</summary>
+        public static void RecolourTwoTone(GameObject go, Color body, Color metal)
+        {
+            var bodyMat = Fx.Std(body);
+            var matsField = new System.Collections.Generic.Dictionary<int, Material>();
+            Material Shade(float k)
+            {
+                int key = Mathf.RoundToInt(Mathf.Clamp(k, 0.3f, 1.3f) * 100f);
+                if (!matsField.TryGetValue(key, out var m))
+                {
+                    m = Fx.Std(new Color(
+                        Mathf.Clamp01(metal.r * k), Mathf.Clamp01(metal.g * k),
+                        Mathf.Clamp01(metal.b * k)));
+                    matsField[key] = m;
+                }
+                return m;
+            }
+            foreach (var r in go.GetComponentsInChildren<Renderer>())
+            {
+                var mats = r.sharedMaterials;
+                bool changed = false;
+                for (int i = 0; i < mats.Length; i++)
+                {
+                    Color c = mats[i] != null ? mats[i].color : Color.gray;
+                    float mx = Mathf.Max(c.r, Mathf.Max(c.g, c.b));
+                    float mn = Mathf.Min(c.r, Mathf.Min(c.g, c.b));
+                    float sat = mx > 0.02f ? (mx - mn) / mx : 0f;
+                    mats[i] = sat > 0.16f ? bodyMat : Shade(0.45f + mx * 0.75f);
+                    changed = true;
+                }
+                if (changed) r.sharedMaterials = mats;
+            }
         }
 
         /// <summary>Instantiate a model as a child at local zero, for character

@@ -42,8 +42,10 @@ gun skins/
 
 # Raw pack downloads. The curated subset that ships lives in
 # Assets/Resources/Models/ and is committed there; the packs themselves are
-# 240 MB+ and (for QAL releases) must not be redistributed as assets.
+# 240 MB+ and must not be redistributed as assets. The character FBX are CC0
+# (grab3d.com) but are 60 MB of source rigs; only a converted subset will ship.
 Downtown City MegaKit*/
+kenney_blasterKit/
 character skins/
 
 # OS

@@ -91,6 +91,12 @@ namespace LastRing.Unity
             public int CenterKind;     // 0 platform, 1 container yard, 2 foundry, 3 outcrop
             public int GroundBase, GroundLight, GroundDark;
             public int RoadColor;
+            // Downtown kit ground atlas (Assets/Resources/Models/Downtown) and
+            // its tint. Null keeps the procedural mottled ground (Ridge scrub,
+            // Works yard); a city map sets a real paved tile so the seeded
+            // streets stop looking like buildings dropped on a lawn.
+            public string GroundTex;
+            public int GroundTint;
             public float FogDensity;
             public Color FogColor;
         }
@@ -109,6 +115,7 @@ namespace LastRing.Unity
                         Roads = true, Lamps = false, CenterKind = 1,
                         GroundBase = 0x6E6A57, GroundLight = 0x7C7864,
                         GroundDark = 0x605D4C, RoadColor = 0x353940,
+                        GroundTex = "T_Concrete_BaseColor", GroundTint = 0xC3C7C6,
                         FogDensity = 0.0062f, FogColor = new Color(0.70f, 0.78f, 0.84f),
                     };
 
@@ -122,6 +129,7 @@ namespace LastRing.Unity
                         Roads = true, Lamps = true, CenterKind = 2,
                         GroundBase = 0x565A5E, GroundLight = 0x62666A,
                         GroundDark = 0x4B4F53, RoadColor = 0x2F3338,
+                        GroundTex = "T_Concrete_Asphalt_BaseColor", GroundTint = 0xCFCBC6,
                         FogDensity = 0.0055f, FogColor = new Color(0.63f, 0.67f, 0.70f),
                     };
 
@@ -165,6 +173,7 @@ namespace LastRing.Unity
                         Roads = true, Lamps = true, CenterKind = 0,
                         GroundBase = 0x4C6B3F, GroundLight = 0x557A46,
                         GroundDark = 0x43603A, RoadColor = 0x3A3E44,
+                        GroundTex = "T_Concrete_BaseColor", GroundTint = 0xC6C8C2,
                         FogDensity = 0.0045f, FogColor = new Color(0.66f, 0.76f, 0.88f),
                     };
             }
@@ -217,26 +226,47 @@ namespace LastRing.Unity
             var bparts = new List<(int first, int count)>();
             var trees = new List<Vector3>();
 
-            // Ground — flat plane wearing a procedurally mottled texture.
+            // Ground: on city maps a real paved tile from the Downtown kit
+            // (Resources/Models/Downtown), tinted to the map's palette so the
+            // streets sit on concrete instead of a lawn; Ridge and Works keep
+            // the procedurally mottled ground.
             var ground = Make(PrimitiveType.Cube, "ground", new Vector3(0f, -0.5f, 0f),
                 new Vector3(half * 2f + 8f, 1f, half * 2f + 8f), Color.white, Quaternion.identity);
             var gmat = Fx.Std(Color.white);
-            gmat.mainTexture = MakeGroundTexture(st);
-            gmat.mainTextureScale = new Vector2(10f, 10f);
+            var gtex = GroundAtlas(st.GroundTex);
+            if (gtex != null)
+            {
+                gmat.mainTexture = gtex;
+                gmat.color = ColorFrom(st.GroundTint == 0 ? 0xFFFFFF : st.GroundTint);
+                float tiles = (half * 2f + 8f) / 4f;   // one atlas tile = 4 m
+                gmat.mainTextureScale = new Vector2(tiles, tiles);
+            }
+            else
+            {
+                gmat.mainTexture = MakeGroundTexture(st);
+                gmat.mainTextureScale = new Vector2(10f, 10f);
+            }
             gmat.SetFloat("_Glossiness", 0.06f);   // dry ground, not plastic
             ground.GetComponent<Renderer>().sharedMaterial = gmat;
 
-            // Roads: two strips crossing the arena with dashed lane markings.
+            // Roads: two asphalt strips crossing the arena with dashed lane
+            // markings.
             if (st.Roads)
             {
                 float roadLen = half * 2f;
                 var roadCol = ColorFrom(st.RoadColor);
-                MakeDecal(PrimitiveType.Cube, "road_x", new Vector3(0f, 0.012f, 0f),
+                var roadX = MakeDecal(PrimitiveType.Cube, "road_x", new Vector3(0f, 0.012f, 0f),
                     new Vector3(roadLen, 0.024f, 7f), roadCol,
                     Quaternion.identity, 0.08f);
-                MakeDecal(PrimitiveType.Cube, "road_z", new Vector3(0f, 0.014f, 0f),
+                var roadZ = MakeDecal(PrimitiveType.Cube, "road_z", new Vector3(0f, 0.014f, 0f),
                     new Vector3(7f, 0.024f, roadLen), roadCol,
                     Quaternion.identity, 0.08f);
+                // Real asphalt speckle wherever the atlas is present; the
+                // flat-colour material from MakeDecal already covers the rest.
+                TextureStrip(roadX, "T_Concrete_Asphalt_BaseColor", Color.white,
+                    roadLen / 4f, 7f / 4f);
+                TextureStrip(roadZ, "T_Concrete_Asphalt_BaseColor", Color.white,
+                    7f / 4f, roadLen / 4f);
                 var laneCol = new Color(0.93f, 0.88f, 0.62f);
                 for (float x = -half + 6f; x < half - 4f; x += 9f)
                     MakeDecal(PrimitiveType.Cube, "lane", new Vector3(x, 0.03f, 0f),
@@ -244,6 +274,8 @@ namespace LastRing.Unity
                 for (float z = -half + 6f; z < half - 4f; z += 9f)
                     MakeDecal(PrimitiveType.Cube, "lane", new Vector3(0f, 0.032f, z),
                         new Vector3(0.35f, 0.02f, 3.2f), laneCol, Quaternion.identity, 0.05f);
+
+                StreetPass(half);
             }
 
             // Border walls (with a darker cap so the rim reads against the sky).
@@ -1769,6 +1801,140 @@ namespace LastRing.Unity
             return tex;
         }
 
+        /// <summary>Street surface pass (v1.20): pale sidewalks with a curb line
+        /// either side of both roads, crosswalk bars at the intersection, and
+        /// Downtown kit props along them. The strips are decals — no collision —
+        /// so the flat 2D movement solver is untouched and a 15 cm curb cannot
+        /// wall the road off. Props that a player can actually bump into
+        /// (bollards, planters) do get a Solid, because a 1 m post you can walk
+        /// through is the same bug as the lamp that started this.</summary>
+        private static void StreetPass(float half)
+        {
+            var walk = ColorFrom(0x9A9C9B);
+            var curb = ColorFrom(0x6E7172);
+            float len = half * 2f;
+
+            for (int s = -1; s <= 1; s += 2)
+            {
+                // Sidewalk band outside the 7 m road, plus the curb edge.
+                var wx = MakeDecal(PrimitiveType.Cube, "walk_x", new Vector3(0f, 0.05f, s * 5.6f),
+                    new Vector3(len, 0.02f, 3.2f), walk, Quaternion.identity, 0.05f);
+                TextureStrip(wx, "T_Concrete_BaseColor", new Color(0.86f, 0.87f, 0.86f),
+                    len / 4f, 3.2f / 4f);
+                MakeDecal(PrimitiveType.Cube, "walk_curb", new Vector3(0f, 0.07f, s * 3.95f),
+                    new Vector3(len, 0.03f, 0.24f), curb, Quaternion.identity, 0.05f);
+                var wz = MakeDecal(PrimitiveType.Cube, "walk_z", new Vector3(s * 5.6f, 0.05f, 0f),
+                    new Vector3(3.2f, 0.02f, len), walk, Quaternion.identity, 0.05f);
+                TextureStrip(wz, "T_Concrete_BaseColor", new Color(0.86f, 0.87f, 0.86f),
+                    3.2f / 4f, len / 4f);
+                MakeDecal(PrimitiveType.Cube, "walk_curb", new Vector3(s * 3.95f, 0.07f, 0f),
+                    new Vector3(0.24f, 0.03f, len), curb, Quaternion.identity, 0.05f);
+
+                // Spawn lantern: a paler apron slab under the spawn lanes with a
+                // painted edge, so a team knows where it starts instead of
+                // appearing on open pavement.
+                float sx = s * (Rules.MapHalfSize - 16f);
+                var apron = MakeDecal(PrimitiveType.Cube, "apron", new Vector3(sx, 0.006f, 0f),
+                    new Vector3(26f, 0.01f, 30f), ColorFrom(0xB4B6B4),
+                    Quaternion.identity, 0.05f);
+                TextureStrip(apron, "T_Concrete_BaseColor", ColorFrom(0xB9BBBA),
+                    26f / 4f, 30f / 4f);
+                var edgeCol = s < 0 ? ColorFrom(0x4E8FD8) : ColorFrom(0xD85A4E);
+                MakeDecal(PrimitiveType.Cube, "apron_line", new Vector3(sx - s * 12.6f, 0.03f, 0f),
+                    new Vector3(0.28f, 0.02f, 30f), edgeCol, Quaternion.identity, 0.05f);
+                MakeDecal(PrimitiveType.Cube, "apron_line", new Vector3(sx, 0.03f, 15.1f),
+                    new Vector3(25.4f, 0.02f, 0.28f), edgeCol, Quaternion.identity, 0.05f);
+                MakeDecal(PrimitiveType.Cube, "apron_line", new Vector3(sx, 0.03f, -15.1f),
+                    new Vector3(25.4f, 0.02f, 0.28f), edgeCol, Quaternion.identity, 0.05f);
+
+                // Crosswalk bars on the approach, inside the junction square.
+                for (int i = -3; i <= 3; i++)
+                {
+                    MakeDecal(PrimitiveType.Cube, "crosswalk",
+                        new Vector3(i * 0.92f, 0.075f, s * 4.3f),
+                        new Vector3(0.5f, 0.02f, 3.2f),
+                        new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
+                    MakeDecal(PrimitiveType.Cube, "crosswalk",
+                        new Vector3(s * 4.3f, 0.075f, i * 0.92f),
+                        new Vector3(3.2f, 0.02f, 0.5f),
+                        new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
+                }
+            }
+
+            // Paving joints every 8 m: thin dark seams that break the big
+            // concrete plane into city blocks. Decals only — no collision.
+            var seam = new Color(0.40f, 0.41f, 0.42f);
+            for (float t = -half + 8f; t < half - 2f; t += 8f)
+            {
+                MakeDecal(PrimitiveType.Cube, "pave_x", new Vector3(t, 0.004f, 0f),
+                    new Vector3(0.10f, 0.008f, len), seam, Quaternion.identity, 0.05f);
+                MakeDecal(PrimitiveType.Cube, "pave_z", new Vector3(0f, 0.004f, t),
+                    new Vector3(len, 0.008f, 0.10f), seam, Quaternion.identity, 0.05f);
+            }
+
+            // --- kit props ------------------------------------------------
+            if (ModelLibrary.Has("Downtown/Prop_Bollard"))
+            {
+                for (float t = -half + 14f; t <= half - 14f; t += 22f)
+                    for (int s = -1; s <= 1; s += 2)
+                    {
+                        PlaceStreetProp("Downtown/Prop_Bollard",
+                            new Vector3(t, 0f, s * 5.2f), 1.0f, 0.34f);
+                        PlaceStreetProp("Downtown/Prop_Bollard",
+                            new Vector3(s * 5.2f, 0f, t), 1.0f, 0.34f);
+                    }
+            }
+            if (ModelLibrary.Has("Downtown/Prop_Planter_Single"))
+                for (int sx = -1; sx <= 1; sx += 2)
+                    for (int sz = -1; sz <= 1; sz += 2)
+                        PlaceStreetProp("Downtown/Prop_Planter_Single",
+                            new Vector3(sx * 8.6f, 0f, sz * 8.6f), 1.1f, 1.2f);
+            if (ModelLibrary.Has("Downtown/Prop_ManholeCover"))
+                for (int i = 0; i < 8; i++)
+                {
+                    // Flat, so no Solid: a manhole is paint, not a post. Lifted
+                    // 7 cm because SpawnCentred grounds the model on y = 0, and
+                    // the road decal's top face is at 2.6 cm.
+                    float t = -half + 18f + i * 13f;
+                    var mh = ModelLibrary.SpawnCentred("Downtown/Prop_ManholeCover",
+                        _root, new Vector3(t, 0f, (i % 3 - 1) * 1.7f), i * 40f,
+                        0.7f, ModelLibrary.Fit.Width);
+                    if (mh != null) mh.transform.position += Vector3.up * 0.07f;
+                }
+        }
+
+        /// <summary>Ground atlas from the Downtown kit, or null when absent.</summary>
+        private static Texture2D GroundAtlas(string name) =>
+            string.IsNullOrEmpty(name) ? null
+                : Resources.Load<Texture2D>("Models/Downtown/" + name);
+
+        /// <summary>Re-material a flat decal strip with an atlas tile. A no-op
+        /// when the atlas is missing, which leaves MakeDecal's flat colour.</summary>
+        private static void TextureStrip(GameObject go, string atlas, Color tint,
+            float tileX, float tileZ)
+        {
+            if (go == null) return;
+            var tex = GroundAtlas(atlas);
+            if (tex == null) return;
+            var m = Fx.Std(tint);
+            m.mainTexture = tex;
+            m.mainTextureScale = new Vector2(tileX, tileZ);
+            m.SetFloat("_Glossiness", 0.08f);
+            go.GetComponent<Renderer>().sharedMaterial = m;
+        }
+
+        /// <summary>Place a street prop, count it as dressing, and register a
+        /// Solid so it is cover rather than scenery you walk through.</summary>
+        private static void PlaceStreetProp(string key, Vector3 pos, float h,
+            float footprint)
+        {
+            var go = ModelLibrary.SpawnCentred(key, _root, pos, 0f, h,
+                ModelLibrary.Fit.Height);
+            if (go == null) return;
+            AddObstacle(pos.x, pos.z, footprint, footprint, h);
+            Dressing++;
+        }
+
         /// <summary>Dress one procedural building with a Downtown kit model
         /// (Quaternius, CC0). The procedural box keeps its collider; only its
         /// renderers are hidden, so the sim and the seeded layout are
@@ -1836,7 +2002,9 @@ namespace LastRing.Unity
                 string nm = r.gameObject.name;
                 if (nm == "ground" || nm.StartsWith("road_") || nm == "outfield"
                     || nm.StartsWith("wall_") || nm.StartsWith("cap_")
-                    || nm.StartsWith("hill_") || nm.StartsWith("mountain_"))
+                    || nm.StartsWith("walk_") || nm.StartsWith("pave_")
+                    || nm.StartsWith("apron") || nm.StartsWith("hill_")
+                    || nm.StartsWith("mountain_"))
                     continue;
                 bool solid = r.GetComponent<Collider>() != null;
                 sb.Append(nm).Append('(')

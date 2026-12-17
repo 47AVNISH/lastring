@@ -788,6 +788,7 @@ namespace LastRing.Unity
                     $"# rev={DiagRev} v{Application.version} cols={ColliderCount} " +
                     $"phys={PhysState} " +
                     $"err={(string.IsNullOrEmpty(BuildErr) ? "none" : BuildErr)} " +
+                    $"gun={PlayerVisual.LastGun} " +
                     $"big={(string.IsNullOrEmpty(WorldBuilder.BigScenery) ? "?" : WorldBuilder.BigScenery)}");
                 // Screen/safe-area/scale, once: if the HUD's canvas does not
                 // map 1:1 onto Screen.width/height here, drawn buttons and

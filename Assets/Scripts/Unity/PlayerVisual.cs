@@ -292,6 +292,34 @@ namespace LastRing.Unity
             }
         }
 
+        /// <summary>Diagnostic: which gun source the last build used
+        /// ("kit:Kenney/Blaster/x" or "proc"), printed in the diag header.</summary>
+        public static string LastGun = "?";
+
+        /// <summary>Imported blaster per weapon. Kenney's kit is CC0; the
+        /// mapping is by role (the longest models are the marksman/bolt guns)
+        /// and lives here so a bad pairing is one edit, not a hunt.</summary>
+        private static string BlasterKey(WeaponId id)
+        {
+            switch (id)
+            {
+                case WeaponId.Pistol: return "Kenney/Blaster/blasterA";
+                case WeaponId.Smg: return "Kenney/Blaster/blasterG";
+                case WeaponId.Shotgun: return "Kenney/Blaster/blasterJ";
+                case WeaponId.Dmr: return "Kenney/Blaster/blasterE";
+                case WeaponId.Sniper: return "Kenney/Blaster/blasterF";
+                default: return "Kenney/Blaster/blasterD";
+            }
+        }
+
+        private static float BlasterLength(WeaponId id) =>
+            id == WeaponId.Pistol ? 0.34f
+            : id == WeaponId.Smg ? 0.62f
+            : id == WeaponId.Shotgun ? 0.86f
+            : id == WeaponId.Dmr ? 1.06f
+            : id == WeaponId.Sniper ? 1.22f
+            : 0.94f;
+
         /// <summary>Designed primitive gun per weapon — receiver, handguard,
         /// barrel, muzzle device, stock, magazine and a real optic with a
         /// "sight" marker child (GameManager centres the FPP aim on it). Used
@@ -300,6 +328,49 @@ namespace LastRing.Unity
         public static GameObject BuildGunModel(WeaponId id, byte rarity,
             bool rarityTint, int finish = -1)
         {
+            // Imported blaster (Kenney, CC0) when the pack is present. Its
+            // silhouette is a real gun - receiver, barrel, stock, optic -
+            // where the procedural build below is a stack of boxes. The
+            // primitive build stays as the fallback, and as the thing loot
+            // pickups use if the pack is missing.
+            string bkey = BlasterKey(id);
+            var blaster = ModelLibrary.Has(bkey)
+                ? ModelLibrary.SpawnBarrelForward(bkey, null, Vector3.zero,
+                    BlasterLength(id))
+                : null;
+            if (blaster != null)
+            {
+                LastGun = "kit:" + bkey.Substring(bkey.LastIndexOf('/') + 1);
+                var gRoot = new GameObject("gun_" + id);
+                blaster.transform.SetParent(gRoot.transform, false);
+
+                var rs = blaster.GetComponentsInChildren<Renderer>();
+                var bb = rs[0].bounds;
+                foreach (var r in rs) bb.Encapsulate(r.bounds);
+
+                // Barrel axis on y = 0 and the muzzle at the same tip the
+                // procedural gun uses, so the flash and tracer origin line up
+                // whichever model is in hand.
+                float tip = BlasterLength(id) * 0.52f;
+                blaster.transform.localPosition +=
+                    new Vector3(0f, -bb.center.y, tip - bb.max.z);
+
+                ModelLibrary.RecolourTwoTone(blaster,
+                    rarityTint
+                        ? Color.Lerp(new Color(0.18f, 0.19f, 0.21f),
+                            RarityAccent((Rarity)rarity), 0.65f)
+                        : new Color(0.16f, 0.17f, 0.19f),
+                    new Color(0.34f, 0.35f, 0.37f));
+
+                var sight = new GameObject("sight");
+                sight.transform.SetParent(gRoot.transform, false);
+                sight.transform.localPosition = new Vector3(
+                    0f, bb.max.y - bb.center.y - 0.02f,
+                    tip - BlasterLength(id) * 0.28f);
+                return gRoot;
+            }
+
+            LastGun = "proc";
             var root = new GameObject("gun_" + id);
             var accent = RarityAccent((Rarity)rarity);
             Skins.Weapon(finish < 0 ? 0 : finish,
