@@ -806,6 +806,17 @@ namespace LastRing.Unity
             var col = ColorFrom(MapLayout.ColorOf(p.Type));
             var dark = Mul(col, 0.72f);
 
+            // Markers (v1.20 phase 3): spawn pads, Domination flag sockets
+            // and car bays. Visual-only — no collider and no solid — so a
+            // respawn, flag or hull can sit on the pad without ever being
+            // blocked by it.
+            if (MapLayout.IsMarker(p.Type))
+            {
+                BuildMarker(p.Type, b, w, col);
+                LayoutPieces++;
+                return;
+            }
+
             switch (p.Type)
             {
                 case 0:  // concrete wall: slab + coping
@@ -908,6 +919,96 @@ namespace LastRing.Unity
             var go = Make(PrimitiveType.Cube, name, b + rot * local, size, c, rot,
                 smooth, metal);
             if (_pieceRoot != null) go.transform.SetParent(_pieceRoot, true);
+        }
+
+        /// <summary>Flat marker cube: no collider (destroyed at once, not
+        /// just disabled) and no shadow, parented to the piece root.</summary>
+        private static void MarkerPart(string name, Vector3 b, Vector3 local,
+            Vector3 size, Color c, float smooth = -1f, float metal = 0f)
+        {
+            var go = Make(PrimitiveType.Cube, name, b + local, size, c,
+                Quaternion.identity, smooth, metal);
+            var col = go.GetComponent<Collider>();
+            if (col != null)
+            {
+                col.enabled = false;
+                Object.Destroy(col);
+            }
+            var rend = go.GetComponent<Renderer>();
+            if (rend != null)
+                rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            if (_pieceRoot != null) go.transform.SetParent(_pieceRoot, true);
+        }
+
+        /// <summary>Marker dressing for the map maker's v1.20 palette: a
+        /// team-coloured spawn deck with a banner pole, a flag socket that
+        /// marks a Domination capture point, or an amber-lined car bay.</summary>
+        private static void BuildMarker(int type, Vector3 b, float w, Color col)
+        {
+            var dark = Mul(col, 0.55f);
+            var light = Color.Lerp(col, Color.white, 0.55f);
+            switch (type)
+            {
+                case MapLayout.SpawnA:
+                case MapLayout.SpawnB:
+                {
+                    MarkerPart("mk_spawn_base", b, new Vector3(0f, 0.03f, 0f),
+                        new Vector3(w, 0.06f, w), dark);
+                    MarkerPart("mk_spawn_deck", b, new Vector3(0f, 0.065f, 0f),
+                        new Vector3(w * 0.82f, 0.03f, w * 0.82f), col);
+                    MarkerPart("mk_spawn_in", b, new Vector3(0f, 0.085f, 0f),
+                        new Vector3(w * 0.44f, 0.02f, w * 0.44f), light);
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float sx = (i & 1) == 0 ? -1f : 1f;
+                        float sz = (i & 2) == 0 ? -1f : 1f;
+                        MarkerPart("mk_spawn_stud", b,
+                            new Vector3(sx * w * 0.39f, 0.09f, sz * w * 0.39f),
+                            new Vector3(0.10f, 0.08f, 0.10f), light);
+                    }
+                    float px = w * 0.46f, pz = w * 0.46f;
+                    MarkerPart("mk_spawn_pole", b, new Vector3(px, 1.05f, pz),
+                        new Vector3(0.07f, 2.10f, 0.07f), dark, 0.4f, 0.3f);
+                    MarkerPart("mk_spawn_banner", b, new Vector3(px - 0.30f, 1.82f, pz),
+                        new Vector3(0.56f, 0.36f, 0.04f), col);
+                    MarkerPart("mk_spawn_foot", b, new Vector3(px, 0.07f, pz),
+                        new Vector3(0.22f, 0.07f, 0.22f), dark);
+                    break;
+                }
+                case MapLayout.FlagA:
+                case MapLayout.FlagB:
+                case MapLayout.FlagC:
+                {
+                    MarkerPart("mk_flag_base", b, new Vector3(0f, 0.035f, 0f),
+                        new Vector3(w * 0.76f, 0.07f, w * 0.76f), dark);
+                    MarkerPart("mk_flag_ringx", b, new Vector3(0f, 0.062f, 0f),
+                        new Vector3(w * 0.70f, 0.03f, 0.16f), col);
+                    MarkerPart("mk_flag_ringz", b, new Vector3(0f, 0.062f, 0f),
+                        new Vector3(0.16f, 0.03f, w * 0.70f), col);
+                    MarkerPart("mk_flag_pole", b, new Vector3(0f, 1.30f, 0f),
+                        new Vector3(0.08f, 2.40f, 0.08f), ColorFrom(0xD9DCE2), 0.5f, 0.35f);
+                    MarkerPart("mk_flag_ball", b, new Vector3(0f, 2.56f, 0f),
+                        new Vector3(0.15f, 0.15f, 0.15f), col);
+                    MarkerPart("mk_flag_banner", b, new Vector3(0.42f, 2.12f, 0f),
+                        new Vector3(0.80f, 0.52f, 0.05f), col);
+                    break;
+                }
+                default:  // VehiclePad
+                {
+                    MarkerPart("mk_car_slab", b, new Vector3(0f, 0.03f, 0f),
+                        new Vector3(w, 0.06f, w), ColorFrom(0x2E3238));
+                    float e = w * 0.5f - 0.09f;
+                    MarkerPart("mk_car_edge_l", b, new Vector3(-e, 0.065f, 0f),
+                        new Vector3(0.12f, 0.03f, w * 0.92f), col);
+                    MarkerPart("mk_car_edge_r", b, new Vector3(e, 0.065f, 0f),
+                        new Vector3(0.12f, 0.03f, w * 0.92f), col);
+                    MarkerPart("mk_car_bar_f", b, new Vector3(0f, 0.065f, e * 0.82f),
+                        new Vector3(w * 0.92f, 0.03f, 0.12f), col);
+                    MarkerPart("mk_car_bar_b", b, new Vector3(0f, 0.065f, -e * 0.82f),
+                        new Vector3(w * 0.92f, 0.03f, 0.12f), col);
+                    break;
+                }
+            }
         }
 
         /* ================================================================

@@ -228,7 +228,24 @@ namespace LastRing.Core
             Vehicles.Clear();
             var rng = new Prng(Seed ^ 0x4E1CE5u);
             float lim = Rules.MapHalfSize - 6f;
-            for (int id = 0; id < Rules.VehicleCount; id++)
+            int nextId = 0;
+
+            // Authored car pads take the first hulls; the rest of the field
+            // fills procedurally as before.
+            if (MapLayout.Enabled)
+            {
+                for (int pad = 0; pad < MapLayout.MaxVehiclePads && nextId < Rules.VehicleCount; pad++)
+                {
+                    if (!MapLayout.FindMarker(MapLayout.VehiclePad, pad, out float vx, out float vz)) break;
+                    if (VehicleBlocked(vx, vz)) continue;
+                    Vehicles.Add(new VehicleEntity
+                    {
+                        Id = nextId++, X = vx, Z = vz, Yaw = rng.Range(0f, 360f),
+                    });
+                }
+            }
+
+            for (int id = nextId; id < Rules.VehicleCount; id++)
             {
                 float x = 0f, z = 0f;
                 for (int t = 0; t < 250; t++)
@@ -535,6 +552,76 @@ namespace LastRing.Core
         /// active) until the player leaves.</summary>
         public bool Solo;
 
+        /// <summary>Per-match rule overrides from a map-maker ruleset (v1.20
+        /// phase 3). 0 = the mode's own default. The host applies them before
+        /// the countdown and they ride in Welcome's layout code, so both sims
+        /// end the match on the same tick.</summary>
+        public int ScoreLimit;
+        public float TimeLimit;
+
+        /// <summary>Score needed to win: TDM kills / Domination points, or
+        /// the mode default when the map has no override.</summary>
+        public int EffectiveScoreLimit => ScoreLimit > 0 ? ScoreLimit
+            : Mode == MatchMode.Domination ? Rules.DomScoreLimit
+            : Rules.TdmKillsToWin;
+
+        /// <summary>Hard clock cap in seconds: the map override when set,
+        /// otherwise the mode's own limit.</summary>
+        public float EffectiveTimeLimit => TimeLimit > 0f ? TimeLimit
+            : Mode == MatchMode.Tdm ? Rules.TdmTimeLimit
+            : Mode == MatchMode.Domination ? Rules.DomTimeLimit
+            : Mode == MatchMode.GunGame ? Rules.GunGameTimeLimit
+            : Rules.MatchTimeLimit;
+
+        /// <summary>Pull the score and clock overrides from the active
+        /// map-maker ruleset, if one is enabled. The host calls this right
+        /// after setting <see cref="Mode"/>; the mode itself is already
+        /// resolved through MapLayout.EffectiveMode.</summary>
+        public void ApplyMapRules()
+        {
+            if (!MapLayout.Enabled)
+            {
+                ScoreLimit = 0;
+                TimeLimit = 0f;
+                return;
+            }
+            ScoreLimit = MapLayout.Score;
+            TimeLimit = MapLayout.Minutes > 0 ? MapLayout.Minutes * 60f : 0f;
+        }
+
+        // Map-maker markers (v1.20 phase 3), resolved once at BeginMatch:
+        // respawns, capture points and vehicle pads follow the authored layout.
+        private bool _padA, _padB;
+        private float _padAX, _padAZ, _padBX, _padBZ;
+
+        private void ResolveMarkers()
+        {
+            _padA = MapLayout.Enabled && MapLayout.FindMarker(MapLayout.SpawnA, out _padAX, out _padAZ);
+            _padB = MapLayout.Enabled && MapLayout.FindMarker(MapLayout.SpawnB, out _padBX, out _padBZ);
+        }
+
+        private void ResolveCapturePoints()
+        {
+            var a = Points[0]; a.X = Rules.DomPointAX; a.Z = Rules.DomPointAZ; Points[0] = a;
+            var b = Points[1]; b.X = Rules.DomPointBX; b.Z = Rules.DomPointBZ; Points[1] = b;
+            var c = Points[2]; c.X = Rules.DomPointCX; c.Z = Rules.DomPointCZ; Points[2] = c;
+            if (!MapLayout.Enabled) return;
+            SetFlag(0, MapLayout.FlagA);
+            SetFlag(1, MapLayout.FlagB);
+            SetFlag(2, MapLayout.FlagC);
+        }
+
+        private void SetFlag(int i, int marker)
+        {
+            if (!MapLayout.FindMarker(marker, out float fx, out float fz)) return;
+            // A hand-edited or imported code could put a flag inside a wall;
+            // keep the default point rather than making it uncapturable.
+            if (Blocked(fx, fz, 0.5f)) return;
+            var pt = Points[i];
+            pt.X = fx; pt.Z = fz;
+            Points[i] = pt;
+        }
+
         /// <summary>Team deathmatch score = that team's total kills.</summary>
         public int Score(Team t)
         {
@@ -647,6 +734,7 @@ namespace LastRing.Core
             Zone = new ZoneSim(Seed ^ ZoneSeedSalt);
             Vehicles.Clear();
             Pickups.Clear();
+            ResolveMarkers();
             foreach (var p in Players)
             {
                 if (!p.Connected) continue;
@@ -681,8 +769,41 @@ namespace LastRing.Core
                 pt.Contested = false;
                 Points[i] = pt;
             }
+            ResolveCapturePoints();
             if (Mode == MatchMode.Royale) GenerateVehicles();
             OnMatchStart?.Invoke();
+        }
+
+        /// <summary>Try to land a spawn near a team's authored spawn pad.
+        /// Returns false when the map has no pad for that team or every
+        /// sample is blocked / outside the zone, so callers keep their
+        /// procedural fallback.</summary>
+        private bool TryPadSpawn(Team team, Prng rng, float spread,
+            bool mustBeInZone, out float x, out float z)
+        {
+            bool has = team == Team.Alpha ? _padA : _padB;
+            float cx = team == Team.Alpha ? _padAX : _padBX;
+            float cz = team == Team.Alpha ? _padAZ : _padBZ;
+            x = cx;
+            z = cz;
+            if (!has) return false;
+
+            const float clear = Rules.PlayerRadius + 0.5f;
+            float lim = Rules.MapHalfSize - 5f;
+            for (int t = 0; t < 24; t++)
+            {
+                float tx = Math.Clamp(cx + rng.Range(-spread, spread), -lim, lim);
+                float tz = Math.Clamp(cz + rng.Range(-spread, spread), -lim, lim);
+                if (Blocked(tx, tz, clear)) continue;
+                if (mustBeInZone && !Zone.Contains(tx, tz, 0f)) continue;
+                x = tx;
+                z = tz;
+                return true;
+            }
+            // The pad itself may be the only clear cell in a walled-in corner.
+            if (!Blocked(cx, cz, clear) && (!mustBeInZone || Zone.Contains(cx, cz, 0f)))
+                return true;
+            return false;
         }
 
         /// <summary>TDM respawn: fixed team base (Alpha west, Bravo east) with
@@ -694,13 +815,16 @@ namespace LastRing.Core
             const float clear = Rules.PlayerRadius + 0.5f;
             float x = side * (Rules.MapHalfSize - 16f);
             float z = 0f;
-            for (int t = 0; t < 40; t++)
+            if (!TryPadSpawn(p.Team, rng, 3.5f, false, out x, out z))
             {
-                x = side * (Rules.MapHalfSize - 16f) + rng.Range(-7f, 7f);
-                z = rng.Range(-16f, 16f);
-                x = Math.Clamp(x, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
-                z = Math.Clamp(z, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
-                if (!Blocked(x, z, clear)) break;
+                for (int t = 0; t < 40; t++)
+                {
+                    x = side * (Rules.MapHalfSize - 16f) + rng.Range(-7f, 7f);
+                    z = rng.Range(-16f, 16f);
+                    x = Math.Clamp(x, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
+                    z = Math.Clamp(z, -Rules.MapHalfSize + 5f, Rules.MapHalfSize - 5f);
+                    if (!Blocked(x, z, clear)) break;
+                }
             }
             p.X = x;
             p.Z = z;
@@ -717,6 +841,16 @@ namespace LastRing.Core
         /// same hole — an endless sink loop.</summary>
         private void PlaceSpawn(PlayerState p, Prng rng)
         {
+            // An authored spawn pad wins when it is clear and inside the zone;
+            // otherwise fall through to the procedural team-side search.
+            if (TryPadSpawn(p.Team, rng, 3f, true, out float padX, out float padZ))
+            {
+                p.X = padX;
+                p.Z = padZ;
+                p.Y = 0f;
+                return;
+            }
+
             float side = p.Team == Team.Alpha ? -1f : 1f;
             float spread = Math.Min(Rules.MapHalfSize - 16f, Zone.Radius * 0.75f);
             const float clear = Rules.PlayerRadius + 0.5f;
@@ -915,11 +1049,12 @@ namespace LastRing.Core
                 if (Mode == MatchMode.Tdm)
                 {
                     int sa = Score(Team.Alpha), sb = Score(Team.Bravo);
-                    if (sa >= Rules.TdmKillsToWin && sa > sb)
+                    int target = EffectiveScoreLimit;
+                    if (sa >= target && sa > sb)
                         EndMatch(Team.Alpha, EndReason.ScoreLimit);
-                    else if (sb >= Rules.TdmKillsToWin && sb > sa)
+                    else if (sb >= target && sb > sa)
                         EndMatch(Team.Bravo, EndReason.ScoreLimit);
-                    else if (MatchTime >= Rules.TdmTimeLimit)
+                    else if (MatchTime >= EffectiveTimeLimit)
                     {
                         if (sa == sb) EndDraw();
                         else EndMatch(sa > sb ? Team.Alpha : Team.Bravo,
@@ -928,11 +1063,12 @@ namespace LastRing.Core
                 }
                 else if (Mode == MatchMode.Domination)
                 {
-                    if (DomScoreA >= Rules.DomScoreLimit && DomScoreA > DomScoreB)
+                    int target = EffectiveScoreLimit;
+                    if (DomScoreA >= target && DomScoreA > DomScoreB)
                         EndMatch(Team.Alpha, EndReason.ScoreLimit);
-                    else if (DomScoreB >= Rules.DomScoreLimit && DomScoreB > DomScoreA)
+                    else if (DomScoreB >= target && DomScoreB > DomScoreA)
                         EndMatch(Team.Bravo, EndReason.ScoreLimit);
-                    else if (MatchTime >= Rules.DomTimeLimit)
+                    else if (MatchTime >= EffectiveTimeLimit)
                     {
                         if (DomScoreA == DomScoreB) EndDraw();
                         else EndMatch(DomScoreA > DomScoreB ? Team.Alpha : Team.Bravo,
@@ -941,7 +1077,7 @@ namespace LastRing.Core
                 }
                 else if (Mode == MatchMode.GunGame)
                 {
-                    if (MatchTime >= Rules.GunGameTimeLimit)
+                    if (MatchTime >= EffectiveTimeLimit)
                     {
                         int sa = Score(Team.Alpha), sb = Score(Team.Bravo);
                         if (sa == sb) EndDraw();
@@ -957,7 +1093,7 @@ namespace LastRing.Core
                         EndMatch(Team.Bravo, EndReason.Elimination);
                     else if (bravoAlive == 0)
                         EndMatch(Team.Alpha, EndReason.Elimination);
-                    else if (MatchTime >= Rules.MatchTimeLimit)
+                    else if (MatchTime >= EffectiveTimeLimit)
                     {
                         // Time! Most alive wins; tie → fewer total deaths wins; else draw→Alpha.
                         Team w = alphaAlive > bravoAlive ? Team.Alpha
@@ -969,7 +1105,7 @@ namespace LastRing.Core
                     {
                         // Zone fully closed: whoever survives longer wins via
                         // zone damage eventually — but stop stalemates after a grace.
-                        if (MatchTime >= Rules.MatchTimeLimit)
+                        if (MatchTime >= EffectiveTimeLimit)
                             EndMatch(TiebreakByDeaths(), EndReason.ZoneTime);
                     }
                 }

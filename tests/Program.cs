@@ -79,6 +79,8 @@ namespace LastRing.Tests
             Run("Map layout: rotated extents", TestMapLayoutExtent);
             Run("Map layout: tolerant decode", TestMapLayoutTolerance);
             Run("Map layout: piece budget and truncation", TestMapLayoutBudget);
+            Run("Map layout: v2 rules + marker caps", TestMapLayoutRulesAndMarkers);
+            Run("Map layout: markers drive spawns, flags, cars, limits", TestMapLayoutMarkersInSim);
             Run("Progression: level boundaries", TestProgressionLevels);
             Run("Progression: match payout", TestProgressionPayout);
             Run("Progression: rank bands", TestProgressionRanks);
@@ -2470,11 +2472,17 @@ namespace LastRing.Tests
             AssertNear(d0, w1, 0.001f, "rotated width is depth");
             AssertNear(w0, d1, 0.001f, "rotated depth is width");
 
-            // Every palette entry must have a positive, sane footprint.
+            // Every palette entry must have a positive, sane footprint. Cover
+            // pieces are tall enough to matter as cover; the v1.20 markers
+            // are flat painted pads, so only their footprint is constrained.
             for (int i = 0; i < MapLayout.Palette; i++)
             {
                 MapLayout.Extent(i, 2, out float w, out float d, out float h);
-                Assert(w > 0.1f && d > 0.1f && h > 0.5f, "piece " + i + " extent");
+                Assert(w > 0.1f && d > 0.1f, "piece " + i + " extent");
+                if (MapLayout.IsMarker(i))
+                    Assert(h > 0.02f && h <= 0.5f, "marker " + i + " stays low");
+                else
+                    Assert(h > 0.5f, "piece " + i + " tall enough for cover");
                 Assert(w <= MapLayout.Cell + 0.001f && d <= MapLayout.Cell + 0.001f,
                     "piece " + i + " fits its cell");
             }
@@ -2539,6 +2547,157 @@ namespace LastRing.Tests
             string full = MapLayout.Encode();
             Assert(full.Length < 4096, "full layout fits one welcome string");
             MapLayout.Clear();
+        }
+
+        private static void TestMapLayoutRulesAndMarkers()
+        {
+            MapLayout.Reset();
+            MapLayout.Enabled = true;
+
+            // v2 carries rules in the header; pieces (incl. markers) round-trip.
+            MapLayout.Mode = 1;
+            MapLayout.Score = 25;
+            MapLayout.Minutes = 4;
+            MapLayout.Add(MapLayout.SpawnA, 1, 2, 0);
+            MapLayout.Add(MapLayout.SpawnB, -1, -2, 0);
+            MapLayout.Add(MapLayout.FlagA, 0, 4, 0);
+            MapLayout.Add(MapLayout.FlagB, 4, 0, 0);
+            MapLayout.Add(MapLayout.FlagC, 0, -4, 0);
+            MapLayout.Add(MapLayout.VehiclePad, 2, 2, 0);
+            MapLayout.Add(MapLayout.VehiclePad, 3, 3, 0);
+            string code = MapLayout.Encode();
+            Assert(code.StartsWith("v2;1,25,4;"), "v2 header with rules");
+            AssertEq(7, MapLayout.Count, "seven markers stored");
+
+            MapLayout.Reset();
+            AssertEq(0, MapLayout.Count, "reset clears pieces");
+            Assert(!MapLayout.HasRules, "reset clears rules");
+            AssertEq("", MapLayout.Encode(), "empty after reset");
+
+            MapLayout.Decode(code);
+            AssertEq(1, MapLayout.Mode, "mode survives");
+            AssertEq(25, MapLayout.Score, "score survives");
+            AssertEq(4, MapLayout.Minutes, "minutes survive");
+            AssertEq(7, MapLayout.Count, "markers survive");
+            AssertEq((byte)MapLayout.FlagC, MapLayout.List[4].Type, "flag C type");
+            Assert(MapLayout.FindMarker(MapLayout.SpawnB, out float bx, out float bz), "find spawn B");
+            AssertNear(-2f, bx, 0.001f, "spawn B world x");
+            AssertNear(-4f, bz, 0.001f, "spawn B world z");
+
+            // v1 codes from older builds still load, with default rules.
+            MapLayout.Decode("v1;0,1,1,0");
+            AssertEq(1, MapLayout.Count, "v1 still decodes");
+            Assert(!MapLayout.HasRules, "v1 has no rules");
+            AssertEq(3, MapLayout.EffectiveMode(3), "no rule keeps lobby mode");
+            MapLayout.Mode = 2;
+            AssertEq(2, MapLayout.EffectiveMode(0), "forced mode wins");
+
+            // Out-of-range rules are clamped, not trusted.
+            MapLayout.Decode("v2;9,9999,999;0,0,0,0");
+            AssertEq(-1, MapLayout.Mode, "bad mode → lobby default");
+            AssertEq(MapLayout.MaxScore, MapLayout.Score, "score clamped");
+            AssertEq(MapLayout.MaxMinutes, MapLayout.Minutes, "minutes clamped");
+
+            // Unique markers move (never duplicate); car pads cap at two.
+            MapLayout.Reset();
+            MapLayout.Add(MapLayout.SpawnA, 1, 1, 0);
+            MapLayout.Add(MapLayout.SpawnA, 2, 2, 0);
+            AssertEq(1, MapLayout.CountType(MapLayout.SpawnA), "spawn pad is unique");
+            Assert(MapLayout.FindMarker(MapLayout.SpawnA, out float sx, out float sz), "moved pad found");
+            AssertNear(4f, sx, 0.001f, "moved pad x");
+            AssertNear(4f, sz, 0.001f, "moved pad z");
+
+            MapLayout.Add(MapLayout.VehiclePad, 0, 0, 0);
+            MapLayout.Add(MapLayout.VehiclePad, 1, 0, 0);
+            MapLayout.Add(MapLayout.VehiclePad, 2, 0, 0);
+            AssertEq(MapLayout.MaxVehiclePads, MapLayout.CountType(MapLayout.VehiclePad),
+                "vehicle pads capped");
+
+            // Placing a marker over a solid piece replaces it (one per cell).
+            MapLayout.Add(0, 5, 5, 0);
+            MapLayout.Add(MapLayout.FlagA, 5, 5, 0);
+            AssertEq(1, MapLayout.CountType(MapLayout.FlagA), "marker placed on piece cell");
+            AssertEq(0, MapLayout.CountType(0), "piece replaced by marker");
+
+            MapLayout.Reset();
+            MapLayout.Enabled = true;
+        }
+
+        private static void TestMapLayoutMarkersInSim()
+        {
+            MapLayout.Enabled = true;
+
+            // TDM spawn pads: players land near their team's authored pad.
+            MapLayout.Reset();
+            MapLayout.Add(MapLayout.SpawnA, 5, 5, 0);    // world (10, 10)
+            MapLayout.Add(MapLayout.SpawnB, -5, -5, 0);  // world (-10, -10)
+            var m = NewMatch(2, 2, seed: 31);
+            m.Mode = MatchMode.Tdm;
+            m.ApplyMapRules();
+            StartPlaying(m);
+            foreach (var p in m.Players)
+            {
+                float ex = p.Team == Team.Alpha ? 10f : -10f;
+                float ez = p.Team == Team.Alpha ? 10f : -10f;
+                Assert(Math.Abs(p.X - ex) <= 4f && Math.Abs(p.Z - ez) <= 4f,
+                    $"{p.Name} spawned at its pad ({p.X:F1},{p.Z:F1})");
+            }
+            AssertEq(0, m.ScoreLimit, "no score override");
+
+            // Score + clock overrides end the match early.
+            m.ScoreLimit = 2;
+            m.Players[0].Kills = 2;
+            m.Tick(0.05f);
+            AssertEq(GameState.Finished, m.State, "score override ends TDM");
+            AssertEq(EndReason.ScoreLimit, m.Reason, "score override reason");
+
+            MapLayout.Score = 0;
+            MapLayout.Minutes = 1;
+            var m2 = NewMatch(1, 1, seed: 32);
+            m2.Mode = MatchMode.Tdm;
+            m2.ApplyMapRules();
+            AssertEq(60f, m2.TimeLimit, "rule minutes → seconds");
+            StartPlaying(m2);
+            m2.Players[0].Kills = 1;   // Alpha ahead: the clock decides, not a draw
+            for (int i = 0; i < 130 && m2.State == GameState.Playing; i++) m2.Tick(0.5f);
+            AssertEq(GameState.Finished, m2.State, "clock override ends match");
+            AssertEq(EndReason.TimeLimit, m2.Reason, "clock override reason");
+            AssertEq(Team.Alpha, m2.Winner, "leader at the horn wins");
+
+            // Domination flags follow the authored markers.
+            MapLayout.Reset();
+            MapLayout.Add(MapLayout.FlagA, -10, 5, 0);  // (-20, 10)
+            MapLayout.Add(MapLayout.FlagB, 10, 5, 0);   // (20, 10)
+            MapLayout.Add(MapLayout.FlagC, 0, -5, 0);   // (0, -10)
+            var md = NewMatch(1, 1, seed: 33);
+            md.Mode = MatchMode.Domination;
+            StartPlaying(md);
+            AssertNear(-20f, md.Points[0].X, 0.001f, "flag A x");
+            AssertNear(10f, md.Points[0].Z, 0.001f, "flag A z");
+            AssertNear(20f, md.Points[1].X, 0.001f, "flag B x");
+            AssertNear(-10f, md.Points[2].Z, 0.001f, "flag C z");
+
+            // A later match without markers returns to the defaults.
+            MapLayout.Reset();
+            var md2 = NewMatch(1, 1, seed: 34);
+            md2.Mode = MatchMode.Domination;
+            StartPlaying(md2);
+            AssertNear(Rules.DomPointAX, md2.Points[0].X, 0.001f, "default flag restored");
+
+            // Vehicle pads take the first hulls in Royale.
+            MapLayout.Add(MapLayout.VehiclePad, 0, 0, 0);
+            MapLayout.Add(MapLayout.VehiclePad, 3, 3, 0);
+            var mv = NewMatch(1, 1, seed: 35);
+            mv.Mode = MatchMode.Royale;
+            StartPlaying(mv);
+            AssertEq(Rules.VehicleCount, mv.Vehicles.Count, "full vehicle count");
+            AssertNear(0f, mv.Vehicles[0].X, 0.001f, "vehicle 0 on pad x");
+            AssertNear(0f, mv.Vehicles[0].Z, 0.001f, "vehicle 0 on pad z");
+            AssertNear(6f, mv.Vehicles[1].X, 0.001f, "vehicle 1 on pad x");
+            AssertNear(6f, mv.Vehicles[1].Z, 0.001f, "vehicle 1 on pad z");
+
+            MapLayout.Reset();
+            MapLayout.Enabled = true;
         }
 
         /* ---------------- progression ---------------- */

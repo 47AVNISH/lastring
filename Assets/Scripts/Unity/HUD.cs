@@ -56,11 +56,18 @@ namespace LastRing.Unity
         private bool _mapStroke;
         private Rect _mapTopBar;
         private Rect _mapBottomBar;
-        private GUIStyle _mapTitle, _mapInfo;
+        private GUIStyle _mapTitle, _mapInfo, _mapMeta;
         private float _mapPinchDist;
         private Vector2 _mapPinchMid;
         private bool _mapPanning;
         private Vector2 _mapPanLast;
+        // v1.20 phase 3: map rules sheet and the named map library.
+        private bool _mapRulesOpen;
+        private bool _mapLibOpen;
+        private Rect _mapRulesRect;
+        private Rect _mapLibRect;
+        private string _mapLibName = "";
+        private int _mapLibPage;
 
         private void Awake()
         {
@@ -288,6 +295,8 @@ namespace LastRing.Unity
             GUI.enabled = true;
 
             string rules = Rules.ModeBlurb(_gm.ModeSel);
+            if (MapLayout.HasRules)
+                rules += "   ·   MAP: " + MapLayout.RulesText((int)_gm.ModeSel);
             GUI.Label(new Rect(0, h - 60f, w, 24), rules, _center);
             GUI.Label(new Rect(0, h - 34f, w, 24),
                 "Same WiFi only · WASD + mouse or touch · V: first person", _small);
@@ -600,8 +609,14 @@ namespace LastRing.Unity
         }
 
         /// <summary>Ruleset line shown in both lobbies: what the host picked.</summary>
-        private string ModeLine() =>
-            Rules.ModeName(_gm.ModeSel) + "  ·  " + WorldBuilder.Name(_gm.MapSel);
+        private string ModeLine()
+        {
+            MatchMode show = _gm.Sim != null ? _gm.Sim.Mode : _gm.ModeSel;
+            string line = Rules.ModeName(show) + "  ·  " + WorldBuilder.Name(_gm.MapSel);
+            string rt = MapLayout.RulesText((int)show);
+            if (rt.Length > 0) line += "  ·  " + rt;
+            return line;
+        }
 
         private void DrawRoster(float x, float y, float width)
         {
@@ -864,6 +879,14 @@ namespace LastRing.Unity
                     alignment = TextAnchor.MiddleLeft,
                 };
                 _mapInfo.normal.textColor = new Color(1f, 1f, 1f, 0.8f);
+                // Top-bar meta: one small line that never wraps into the
+                // title or the grid, whatever rules tag is appended.
+                _mapMeta = new GUIStyle(_mapInfo)
+                {
+                    fontSize = 15,
+                    wordWrap = false,
+                    clipping = TextClipping.Clip,
+                };
             }
 
             EnsureMapFree();
@@ -913,18 +936,38 @@ namespace LastRing.Unity
             DrawPanel(_mapTopBar, 0.82f);
 
             GUI.Label(new Rect(20f, 8f, 340f, 34f), "MAP MAKER", _mapTitle);
-            GUI.Label(new Rect(20f, 42f, 520f, 26f),
+            string ruleTag = "";
+            if (MapLayout.HasRules)
+            {
+                ruleTag = "   ·   ";
+                string sep = "";
+                if (MapLayout.Mode >= 0)
+                {
+                    ruleTag += _ruleModesShort[Mathf.Clamp(MapLayout.Mode, 0, 3)];
+                    sep = " ";
+                }
+                if (MapLayout.Score > 0)
+                {
+                    ruleTag += sep + MapLayout.Score + " PTS";
+                    sep = " ";
+                }
+                if (MapLayout.Minutes > 0)
+                    ruleTag += sep + MapLayout.Minutes + " MIN";
+            }
+            GUI.Label(new Rect(20f, 40f, 510f, 28f),
                 WorldBuilder.Name(_gm.MapSel) + "   ·   " + MapLayout.Count + "/" +
-                MapLayout.MaxPieces + " PIECES   ·   " +
+                MapLayout.MaxPieces + "   ·   " +
                 (_mapTool >= MapLayout.Palette
                     ? "ERASER"
-                    : MapLayout.CountType(_mapTool) + " " + MapLayout.Name(_mapTool)),
-                _mapInfo);
+                    : MapLayout.CountType(_mapTool) + " " + MapLayout.Name(_mapTool)) +
+                ruleTag,
+                _mapMeta);
 
-            // Seven actions, ordered right to left: DONE, SAVE, UNDO, REDO,
-            // COPY, IMPORT, CLEAR. The GUI canvas is a fixed 1280-wide design
-            // space on every device, so this row fits portrait phones too.
-            float bw3 = Mathf.Clamp((w - 620f) / 7f, 68f, 96f);
+            // Nine actions, ordered right to left: DONE, SAVE, UNDO, REDO,
+            // COPY, IMPORT, CLEAR, RULES, MAPS (the named library). The GUI
+            // canvas is a fixed 1280-wide design space on every device, so
+            // this row fits portrait phones too.
+            float bw3 = Mathf.Clamp((w - 600f) / 9f, 58f, 88f);
             float bx = w - 14f;
             var done = new Rect(bx - bw3, 12f, bw3, 54f); bx = done.x - 6f;
             var save = new Rect(bx - bw3, 12f, bw3, 54f); bx = save.x - 6f;
@@ -932,12 +975,26 @@ namespace LastRing.Unity
             var redo = new Rect(bx - bw3, 12f, bw3, 54f); bx = redo.x - 6f;
             var copy = new Rect(bx - bw3, 12f, bw3, 54f); bx = copy.x - 6f;
             var paste = new Rect(bx - bw3, 12f, bw3, 54f); bx = paste.x - 6f;
-            var clear = new Rect(bx - bw3, 12f, bw3, 54f);
+            var clear = new Rect(bx - bw3, 12f, bw3, 54f); bx = clear.x - 6f;
+            var rules = new Rect(bx - bw3, 12f, bw3, 54f); bx = rules.x - 6f;
+            var maps = new Rect(bx - bw3, 12f, bw3, 54f);
 
             if (Button(save, "SAVE", _btnMap))
             {
                 MapStore.Save((int)_gm.MapSel);
                 Flash("LAYOUT SAVED");
+                Sfx.Play("click");
+            }
+            if (Button(rules, "RULES", _btnMap))
+            {
+                _mapRulesOpen = !_mapRulesOpen;
+                _mapLibOpen = false;
+                Sfx.Play("click");
+            }
+            if (Button(maps, "MAPS", _btnMap))
+            {
+                _mapLibOpen = !_mapLibOpen;
+                _mapRulesOpen = false;
                 Sfx.Play("click");
             }
             if (Button(undo, "UNDO", _btnMap)) MapUndoNow();
@@ -953,7 +1010,7 @@ namespace LastRing.Unity
                 }
                 Sfx.Play("click");
             }
-            if (Button(paste, "IMPORT", _btnMap)) MapImport();
+            if (Button(paste, "PASTE", _btnMap)) MapImport();
             if (Button(clear, "CLEAR", _btnMap))
             {
                 MapPushUndo();
@@ -964,23 +1021,32 @@ namespace LastRing.Unity
             }
             if (Button(done, "DONE", _btnMap))
             {
+                _mapRulesOpen = false;
+                _mapLibOpen = false;
                 _gm.CloseMapEditor();
                 return;
             }
 
-            // --- bottom palette -----------------------------------------
-            const float botH = 108f;
+            // --- bottom palette: two rows of eight ------------------------
+            // Row 1 is the eight cover pieces; row 2 is the six v1.20 markers
+            // (spawn pads, flags, car pads) plus ERASE and ROTATE. Two rows
+            // keep every chip finger-sized on a phone instead of squeezing
+            // sixteen labels into one line.
+            const float botH = 164f;
             _mapBottomBar = new Rect(0f, h - botH, w, botH);
             DrawPanel(_mapBottomBar, 0.86f);
 
-            int slots = MapLayout.Palette + 2;   // pieces + ERASE + ROTATE
             float pad = 12f, gap = 8f;
-            float bw2 = Mathf.Max(64f, (w - pad * 2f - gap * (slots - 1)) / slots);
-            float by = h - botH + 12f;
+            float bw2 = Mathf.Max(64f, (w - pad * 2f - gap * 7f) / 8f);
+            float row1 = h - botH + 10f;
+            float row2 = row1 + 54f;
+            const float chipH = 46f;
 
             for (int i = 0; i < MapLayout.Palette; i++)
             {
-                var r = new Rect(pad + i * (bw2 + gap), by, bw2, 50f);
+                float ry = i < 8 ? row1 : row2;
+                int col = i < 8 ? i : i - 8;
+                var r = new Rect(pad + col * (bw2 + gap), ry, bw2, chipH);
                 if (Button(r, MapLayout.Name(i), _btnMap)) _mapTool = i;
                 // Colour chip in the top-right corner: at x+8 it sat on top of
                 // the first letter of CONTAINER/DOORWAY.
@@ -990,26 +1056,33 @@ namespace LastRing.Unity
                     i == _mapTool ? Accent : new Color(1f, 1f, 1f, 0.18f));
             }
 
-            var er = new Rect(pad + MapLayout.Palette * (bw2 + gap), by, bw2, 50f);
+            var er = new Rect(pad + 6 * (bw2 + gap), row2, bw2, chipH);
             if (Button(er, "ERASE", _btnMap)) _mapTool = MapLayout.Palette;
             DrawRect(new Rect(er.x + 6f, er.yMax - 7f, er.width - 12f, 4f),
                 _mapTool >= MapLayout.Palette ? Accent : new Color(1f, 1f, 1f, 0.18f));
 
-            var rot = new Rect(er.x + bw2 + gap, by, bw2, 50f);
+            var rot = new Rect(pad + 7 * (bw2 + gap), row2, bw2, chipH);
             if (Button(rot, "ROT " + _mapRot * 90 + "°", _btnMap))
                 _mapRot = (_mapRot + 1) & 3;
 
-            GUI.Label(new Rect(pad, by + 56f, w - pad * 2f, 24f),
+            GUI.Label(new Rect(pad, row2 + chipH + 5f, w - pad * 2f, 24f),
                 _mapMsgUntil > Time.time
                     ? _mapMsg
                     : "TAP A CELL TO PLACE   ·   DRAG TO PAINT   ·   PINCH TO ZOOM   ·   TWO-FINGER DRAG TO PAN",
                 _mapInfo);
 
+            // Hover and tap are classified before the floating panels run, so
+            // a tap that closes/loads a panel can never also paint the cell
+            // underneath it; both rects are constant while a panel is open.
+            var ptr = PointerGui();
+            bool overUi = ptr.HasValue && MapOverUi(ptr.Value);
+
+            // Rules sheet / map library float over the grid.
+            if (_mapRulesOpen) DrawMapRules(w);
+            if (_mapLibOpen) DrawMapLibrary(w);
+
             // Hover and tap go last: the bars' rects are known by now, so a
             // tap on SAVE/CLEAR can never also place a piece under the button.
-            var ptr = PointerGui();
-            bool overUi = ptr.HasValue &&
-                (_mapTopBar.Contains(ptr.Value) || _mapBottomBar.Contains(ptr.Value));
             if (sx > 0.001f && sy > 0.001f &&
                 !MapGesture(sx, sy, overUi))
                 DrawMapPointer(o, sx, sy);
@@ -1026,6 +1099,249 @@ namespace LastRing.Unity
                 WorldBuilder.RefreshLayout();
                 Physics.SyncTransforms();
                 MapStore.Save((int)_gm.MapSel);
+            }
+        }
+
+        private bool MapOverUi(Vector2 p) =>
+            _mapTopBar.Contains(p) || _mapBottomBar.Contains(p)
+            || (_mapRulesOpen && _mapRulesRect.Contains(p))
+            || (_mapLibOpen && _mapLibRect.Contains(p));
+
+        private static readonly string[] _ruleModeNames =
+            { "LOBBY DEFAULT", "BATTLE ROYALE", "TEAM DEATHMATCH", "DOMINATION", "GUN GAME" };
+        private static readonly string[] _ruleModesShort = { "BR", "TDM", "DOM", "GUN" };
+
+        /// <summary>Score-limit steps: DEFAULT → 10..100 by 5 → 125..500 by 25 → DEFAULT.</summary>
+        private static int NextScoreLimit(int v, int dir)
+        {
+            if (dir > 0)
+            {
+                if (v <= 0) return 10;
+                if (v < 100) return Mathf.Min(100, v + 5);
+                if (v < MapLayout.MaxScore) return Mathf.Min(MapLayout.MaxScore, ((v / 25) + 1) * 25);
+                return 0;
+            }
+            if (v <= 0) return MapLayout.MaxScore;
+            if (v <= 10) return 0;
+            if (v <= 100) return v - 5;
+            int n = ((v - 1) / 25) * 25;
+            return n < 100 ? 100 : n;
+        }
+
+        private static int NextMinutes(int v, int dir)
+        {
+            if (dir > 0) return v >= MapLayout.MaxMinutes ? 0 : Mathf.Min(MapLayout.MaxMinutes, Mathf.Max(0, v) + 1);
+            return v <= 0 ? MapLayout.MaxMinutes : v - 1;
+        }
+
+        /// <summary>Per-map rules sheet (v1.20 phase 3): forced mode plus the
+        /// score and clock overrides that travel inside the layout code.
+        /// Changes save the arena immediately because the host reads them
+        /// when a match starts.</summary>
+        private void DrawMapRules(float w)
+        {
+            float pw = 620f, ph = 356f;
+            var r = new Rect((w - pw) * 0.5f, 88f, pw, ph);
+            _mapRulesRect = r;
+            DrawPanel(r, 0.96f);
+            GUI.Label(new Rect(r.x + 20f, r.y + 8f, pw - 130f, 36f), "MAP RULES", _mapTitle);
+            if (Button(new Rect(r.xMax - 104f, r.y + 10f, 88f, 38f), "CLOSE", _btnMap))
+            {
+                _mapRulesOpen = false;
+                Sfx.Play("click");
+            }
+
+            var lab = new GUIStyle(_mapInfo) { fontSize = 19, fontStyle = FontStyle.Bold };
+            lab.normal.textColor = Color.white;
+            var val = new GUIStyle(_mapInfo)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 19,
+                fontStyle = FontStyle.Bold,
+            };
+            val.normal.textColor = new Color(1f, 0.85f, 0.45f);
+
+            bool changed = false;
+            float y = r.y + 58f;
+
+            // MODE
+            GUI.Label(new Rect(r.x + 24f, y, 230f, 44f), "MODE", lab);
+            var mMinus = new Rect(r.x + 266f, y, 54f, 44f);
+            var mVal = new Rect(mMinus.xMax + 4f, y, 194f, 44f);
+            var mPlus = new Rect(mVal.xMax + 4f, y, 54f, 44f);
+            if (Button(mMinus, "<", _btnMap))
+            {
+                MapLayout.Mode = MapLayout.Mode <= -1 ? 3 : MapLayout.Mode - 1;
+                changed = true;
+            }
+            GUI.Label(mVal, _ruleModeNames[Mathf.Clamp(MapLayout.Mode + 1, 0, 4)], val);
+            if (Button(mPlus, ">", _btnMap))
+            {
+                MapLayout.Mode = MapLayout.Mode >= 3 ? -1 : MapLayout.Mode + 1;
+                changed = true;
+            }
+            y += 50f;
+
+            // SCORE LIMIT
+            GUI.Label(new Rect(r.x + 24f, y, 230f, 44f), "SCORE LIMIT", lab);
+            var sMinus = new Rect(mMinus.x, y, 54f, 44f);
+            var sVal = new Rect(mVal.x, y, 194f, 44f);
+            var sPlus = new Rect(mPlus.x, y, 54f, 44f);
+            if (Button(sMinus, "<", _btnMap))
+            {
+                MapLayout.Score = NextScoreLimit(MapLayout.Score, -1);
+                changed = true;
+            }
+            GUI.Label(sVal, MapLayout.Score > 0 ? MapLayout.Score.ToString() : "DEFAULT", val);
+            if (Button(sPlus, ">", _btnMap))
+            {
+                MapLayout.Score = NextScoreLimit(MapLayout.Score, 1);
+                changed = true;
+            }
+            y += 50f;
+
+            // TIME LIMIT
+            GUI.Label(new Rect(r.x + 24f, y, 230f, 44f), "TIME LIMIT", lab);
+            var tMinus = new Rect(mMinus.x, y, 54f, 44f);
+            var tVal = new Rect(mVal.x, y, 194f, 44f);
+            var tPlus = new Rect(mPlus.x, y, 54f, 44f);
+            if (Button(tMinus, "<", _btnMap))
+            {
+                MapLayout.Minutes = NextMinutes(MapLayout.Minutes, -1);
+                changed = true;
+            }
+            GUI.Label(tVal, MapLayout.Minutes > 0 ? MapLayout.Minutes + " MIN" : "DEFAULT", val);
+            if (Button(tPlus, ">", _btnMap))
+            {
+                MapLayout.Minutes = NextMinutes(MapLayout.Minutes, 1);
+                changed = true;
+            }
+            y += 54f;
+
+            if (changed)
+            {
+                MapStore.Save((int)_gm.MapSel);
+                Sfx.Play("click");
+            }
+
+            var note = new GUIStyle(_mapInfo) { wordWrap = true, fontSize = 16 };
+            GUI.Label(new Rect(r.x + 24f, y, pw - 48f, 46f),
+                "SCORE / TIME DEFAULT = MODE RULES. RULES AND MARKERS TRAVEL WITH THE MAP CODE AND DRIVE THE MATCH.",
+                note);
+            y += 50f;
+
+            if (Button(new Rect(r.x + 24f, y, 186f, 42f), "RESET RULES", _btnMap))
+            {
+                MapLayout.Mode = -1;
+                MapLayout.Score = 0;
+                MapLayout.Minutes = 0;
+                MapStore.Save((int)_gm.MapSel);
+                Flash("RULES RESET TO MODE DEFAULTS");
+            }
+        }
+
+        /// <summary>Named map library (v1.20 phase 3): save the current arena
+        /// under a name, load a saved build onto this arena, or delete it.
+        /// Stored in MapStore as the same share codes COPY/IMPORT use.</summary>
+        private void DrawMapLibrary(float w)
+        {
+            float pw = 660f, ph = 404f;
+            var r = new Rect((w - pw) * 0.5f, 88f, pw, ph);
+            _mapLibRect = r;
+            DrawPanel(r, 0.96f);
+            GUI.Label(new Rect(r.x + 20f, r.y + 8f, pw - 140f, 36f), "MAP LIBRARY", _mapTitle);
+            if (Button(new Rect(r.xMax - 104f, r.y + 10f, 88f, 38f), "CLOSE", _btnMap))
+            {
+                _mapLibOpen = false;
+                Sfx.Play("click");
+            }
+
+            var nameStyle = new GUIStyle(GUI.skin.textField) { fontSize = 19 };
+            _mapLibName = GUI.TextField(new Rect(r.x + 20f, r.y + 56f, pw - 172f, 44f),
+                _mapLibName ?? "", 16, nameStyle);
+            if (Button(new Rect(r.xMax - 142f, r.y + 56f, 122f, 44f), "SAVE AS", _btnMap))
+            {
+                string code = MapLayout.Encode();
+                string clean = MapStore.CleanName(_mapLibName);
+                if (clean.Length == 0) Flash("TYPE A MAP NAME FIRST");
+                else if (code.Length == 0) Flash("NOTHING TO SAVE");
+                else if (MapStore.LibrarySave(clean, code))
+                {
+                    _mapLibName = "";
+                    Flash("SAVED TO LIBRARY · " + clean);
+                    Sfx.Play("click");
+                }
+                else Flash("LIBRARY FULL · " + MapStore.MaxLibrary + " MAPS");
+            }
+
+            var rowLab = new GUIStyle(_mapInfo)
+            {
+                fontSize = 20,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleLeft,
+            };
+            rowLab.normal.textColor = Color.white;
+            var pageLab = new GUIStyle(_mapInfo)
+            {
+                fontSize = 18,
+                alignment = TextAnchor.MiddleCenter,
+            };
+
+            const int perPage = 4;
+            int total = MapStore.LibraryCount;
+            int pages = Mathf.Max(1, (total + perPage - 1) / perPage);
+            _mapLibPage = Mathf.Clamp(_mapLibPage, 0, pages - 1);
+            float y = r.y + 112f;
+            if (total == 0)
+            {
+                var emptyNote = new GUIStyle(_mapInfo) { wordWrap = true };
+                GUI.Label(new Rect(r.x + 20f, y + 16f, pw - 40f, 60f),
+                    "NO SAVED MAPS YET — TYPE A NAME AND TAP SAVE AS TO KEEP THIS ARENA.",
+                    emptyNote);
+            }
+            else
+            {
+                for (int k = 0; k < perPage; k++)
+                {
+                    int i = _mapLibPage * perPage + k;
+                    if (i >= total) break;
+                    var rowR = new Rect(r.x + 16f, y, pw - 32f, 48f);
+                    DrawRect(rowR, k % 2 == 0 ? new Color(1f, 1f, 1f, 0.05f)
+                                              : new Color(1f, 1f, 1f, 0.02f));
+                    GUI.Label(new Rect(rowR.x + 10f, rowR.y, rowR.width - 224f, 48f),
+                        MapStore.LibraryName(i), rowLab);
+                    if (Button(new Rect(rowR.xMax - 204f, rowR.y + 4f, 104f, 40f), "LOAD", _btnMap))
+                    {
+                        string old = MapLayout.Encode();
+                        MapLayout.Decode(MapStore.LibraryCode(i));
+                        _mapUndo.Add(old);
+                        if (_mapUndo.Count > 16) _mapUndo.RemoveAt(0);
+                        _mapRedo.Clear();
+                        MapRefreshNow();
+                        _mapLibOpen = false;
+                        Flash("LOADED " + MapStore.LibraryName(i));
+                        Sfx.Play("click");
+                        break;
+                    }
+                    if (Button(new Rect(rowR.xMax - 92f, rowR.y + 4f, 84f, 40f), "DEL", _btnMap))
+                    {
+                        string n = MapStore.LibraryName(i);
+                        if (MapStore.LibraryDelete(i)) Flash("REMOVED " + n);
+                        Sfx.Play("click");
+                        break;
+                    }
+                    y += 52f;
+                }
+            }
+
+            if (pages > 1)
+            {
+                if (Button(new Rect(r.x + 20f, r.yMax - 54f, 78f, 42f), "<", _btnMap))
+                    _mapLibPage = (_mapLibPage + pages - 1) % pages;
+                GUI.Label(new Rect(r.x + 104f, r.yMax - 54f, pw - 208f, 42f),
+                    (_mapLibPage + 1) + " / " + pages, pageLab);
+                if (Button(new Rect(r.xMax - 98f, r.yMax - 54f, 78f, 42f), ">", _btnMap))
+                    _mapLibPage = (_mapLibPage + 1) % pages;
             }
         }
 
@@ -1111,7 +1427,7 @@ namespace LastRing.Unity
                 return;
             }
             var p = ptr.Value;
-            if (_mapTopBar.Contains(p) || _mapBottomBar.Contains(p))
+            if (MapOverUi(p))
             {
                 _mapPaintX = int.MinValue;
                 return;
@@ -1289,19 +1605,20 @@ namespace LastRing.Unity
 
         /// <summary>Import a layout from the clipboard, so a built map can be
         /// shared over any chat app - no server, no account, no file. The code
-        /// is the same "v1;..." string the host ships in Welcome.</summary>
+        /// is the same "v2;..." (or older "v1;...") string the host ships in
+        /// Welcome.</summary>
         private void MapImport()
         {
-            string code = GUIUtility.systemCopyBuffer;
-            if (string.IsNullOrEmpty(code) || !code.StartsWith("v1"))
+            string code = (GUIUtility.systemCopyBuffer ?? "").Trim();
+            if (!code.StartsWith("v1") && !code.StartsWith("v2"))
             {
                 Flash("CLIPBOARD HAS NO LAYOUT CODE");
                 return;
             }
 
             string old = MapLayout.Encode();
-            MapLayout.Decode(code.Trim());
-            if (MapLayout.Count == 0)
+            MapLayout.Decode(code);
+            if (MapLayout.Count == 0 && !MapLayout.HasRules)
             {
                 MapLayout.Decode(old);              // nothing usable: keep what was there
                 Flash("CODE NOT RECOGNISED");
@@ -1312,7 +1629,8 @@ namespace LastRing.Unity
             if (_mapUndo.Count > 16) _mapUndo.RemoveAt(0);
             _mapRedo.Clear();
             MapRefreshNow();
-            Flash("IMPORTED " + MapLayout.Count + " PIECES");
+            Flash("IMPORTED " + MapLayout.Count + " PIECES" +
+                (MapLayout.Minutes > 0 ? " · " + MapLayout.Minutes + " MIN" : ""));
         }
 
         /// <summary>Rebuild the live arena and persist, immediately. Used by
@@ -2392,10 +2710,10 @@ namespace LastRing.Unity
                 ts.alignment = TextAnchor.MiddleRight;
                 ts.normal.textColor = new Color(1f, 0.85f, 0.45f, 0.9f);
                 string line = _gm.Sim.Mode == MatchMode.Domination
-                    ? $"HOLD FLAGS · FIRST TO {Rules.DomScoreLimit}"
+                    ? $"HOLD FLAGS · FIRST TO {_gm.Sim.EffectiveScoreLimit}"
                     : _gm.Sim.Mode == MatchMode.GunGame
                     ? "GUN GAME · PISTOL KILL WINS"
-                    : $"TEAM DEATHMATCH · FIRST TO {Rules.TdmKillsToWin}";
+                    : $"TEAM DEATHMATCH · FIRST TO {_gm.Sim.EffectiveScoreLimit}";
                 GUI.Label(new Rect(w - 460, 96, 440, 30), line, ts);
                 return;
             }
@@ -2753,10 +3071,8 @@ namespace LastRing.Unity
                 {
                     for (int i = 0; i < 3; i++)
                     {
-                        float fx = i == 0 ? Rules.DomPointAX
-                                 : i == 1 ? Rules.DomPointBX : Rules.DomPointCX;
-                        float fz = i == 0 ? Rules.DomPointAZ
-                                 : i == 1 ? Rules.DomPointBZ : Rules.DomPointCZ;
+                        var fp = _gm.Sim.Points[i];
+                        float fx = fp.X, fz = fp.Z;
                         byte owner = _gm.DomOwner[i];
                         Color32 c = owner == 0 ? new Color32(70, 140, 255, 255)
                                   : owner == 1 ? new Color32(255, 80, 70, 255)

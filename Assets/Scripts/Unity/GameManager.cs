@@ -803,6 +803,7 @@ namespace LastRing.Unity
                     $"gy={InputManager.GyroFrame} inv={Settings.GyroInvert} " +
                     $"gyr={InputManager.GyroYaw:F0}/{InputManager.GyroPitch:F0} " +
                     $"mode={(int)ModeSel} map={(int)MapSel} " +
+                    $"mr={(int)MapLayout.Mode},{MapLayout.Score},{MapLayout.Minutes} mc={MapLayout.Count} " +
                     $"fps={Application.targetFrameRate} hz={Settings.RefreshRate()} " +
                     $"rf={(Time.smoothDeltaTime > 0.0001f ? Mathf.RoundToInt(1f / Time.smoothDeltaTime) : 0)} " +
                     $"hudc={HudConfig.CustomCount} huds={HudConfig.SizeCount}");
@@ -831,10 +832,12 @@ namespace LastRing.Unity
                     $"en={(Local.Ctrl != null && Local.Ctrl.enabled ? 1 : 0)} " +
                     $"pz={(Paused ? 1 : 0)} fpp={(Fpp ? 1 : 0)} " +
                     $"mm={(int)(Sim != null ? Sim.Mode : ModeSel)} " +
+                    $"lim={(Sim != null ? Sim.EffectiveScoreLimit : 0)}/{(Sim != null ? Sim.EffectiveTimeLimit : 0f):F0} " +
                     $"map={(int)WorldBuilder.Current} " +
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
                     $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
-                    $"ml={WorldBuilder.LayoutPieces} " +
+                    $"ml={WorldBuilder.LayoutPieces} mc={MapLayout.Count} " +
+                    $"gun={PlayerVisual.LastGun} " +
                     $"lv={Profile.Level} xp={Profile.Xp} ping={PingMs} " +
                     $"bs={(Bots != null ? Bots.Shots : 0)} " +
                     $"bt={(Bots != null ? Bots.WithTarget : 0)} " +
@@ -991,12 +994,18 @@ namespace LastRing.Unity
             // Rebuild the arena before the sim exists, so the host's solids,
             // minimap and spawn search all describe the chosen map.
             WorldBuilder.Build(MapSel);
+            WorldBuilder.RefreshLayout();
+            Physics.SyncTransforms();
             PlayerPrefs.SetInt("lobby.mode", (int)ModeSel);
             PlayerPrefs.SetInt("lobby.map", (int)MapSel);
             PlayerPrefs.Save();
             Sim = NewSim(_seed);
             Sim.Solo = solo;
-            Sim.Mode = ModeSel;
+            // A saved map ruleset can force the mode, score and clock. The
+            // layout code (with rules) rides in Welcome, so clients apply the
+            // exact same limits.
+            Sim.Mode = (MatchMode)MapLayout.EffectiveMode((int)ModeSel);
+            Sim.ApplyMapRules();
             Sim.MapId = (byte)MapSel;
             _simClock = 0f;
             _simAcc = 0f;
@@ -1714,8 +1723,10 @@ namespace LastRing.Unity
             // The host owns map choice: rebuild before the sim captures solids.
             WorldBuilder.Build(MapSel);
             WorldBuilder.RefreshLayout();
+            Physics.SyncTransforms();
             Sim = NewSim(seed);
-            Sim.Mode = mode;
+            Sim.Mode = (MatchMode)MapLayout.EffectiveMode((int)mode);
+            Sim.ApplyMapRules();
             Sim.MapId = mapId;
             State = st;
 
