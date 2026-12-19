@@ -79,7 +79,8 @@ Kenney trees/rocks/cars and KayKit **City Builder** props (dumpsters, bushes,
 crates, streetlights, benches, hydrants, bins, rooftop water towers). City
 blocks are assembled from KayKit `building_A..F` modules inside their existing
 collision boxes. Soldiers are procedural, built from primitives in
-`PlayerVisual.cs`. Every imported
+`PlayerVisual.cs` — two-segment arms, a two-handed weapon hold, aim / sprint /
+reload poses and a live Locker turntable preview (v1.21). Every imported
 model is cosmetic
 and falls back to its procedural stand-in if the file is missing, so collision
 and the seeded map stay identical. Guns keep their rarity accents and muzzle

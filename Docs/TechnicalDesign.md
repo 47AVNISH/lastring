@@ -49,19 +49,19 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.20)
+## 2. Current build status (v1.21)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.20` |
-| Android `versionCode` | `21` |
-| Diag revision | `r11` |
+| `bundleVersion` | `1.21` |
+| Android `versionCode` | `22` |
+| Diag revision | `r12` |
 | Protocol | `11` (v11 adds loadout/streak fields + UAV timers) |
-| APK | `Builds/Android/LastRing.apk` (~55.2 MB) |
+| APK | `Builds/Android/LastRing.apk` (~24.1 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
 | Core tests | 67/67 passing |
-| APK symbol check | 113/113 (`APK20_VERIFY_OK`) |
+| APK symbol check | 118/118 (`APK21_VERIFY_OK`) |
 
 ### 2.1 Feature inventory
 
@@ -77,6 +77,7 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - Gun Game: 6-step ladder, pistol kill ends the match, tier persists through death.
 - Touch controls, gamepad-free desktop controls, gyro aim, ADS with per-weapon reticles, FPP/TPP toggle, settings, locker/skins, HUD customiser, pause, results/scoreboard.
 - **Loadouts & killstreaks (v1.20):** a menu loadout picks the spawn primary (rifle/SMG/shotgun/DMR/sniper; Gun Game ignores it) and three scorestreaks (UAV 3 kills, supply 5, airstrike 7) reset on death and are called from the HUD or keys 6–8.
+- **Operator pass (v1.21):** the primitive soldier is the game's character style — two-segment arms in a shared two-handed gun hold (hip / ADS / sprint / reload blends), brighter team stripes (helmet band, chest stripe, armband), thigh holster/pouch, balaclava + goggles, and a live rotating **Locker turntable** rendered from the real `PlayerVisual`. The imported Grab3D bodies were removed.
 - **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
 - **In-game map maker**: per-arena 2 m grid, eight-piece palette (incl. a walk-through doorway and a thin pillar), tap/drag placement, undo/redo per stroke, clipboard share codes (`COPY`/`IMPORT`), 240-piece budget, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
 - **Progression**: per-match XP (kills, damage, result), 50 levels, ten rank bands, local profile in `PlayerPrefs`, menu badge + XP bar, itemised results payout and level-up callout; solo plays the same results screen.
@@ -489,7 +490,7 @@ Key methods:
 
 ### 6.4 `PlayerVisual.cs` — the body you see
 
-Builds a primitive soldier (torso, head, limbs, helmet, vest, gun), animates a procedural walk cycle, handles hit flashes, death ragdoll-ish collapse, nameplates, and the FPP viewmodel. Also owns the interpolation buffer (`QueueSnapshot`, `RenderInterpolated`).
+Builds the primitive operator (segmented torso, two-segment arms with shoulder/elbow pivots, legs, helmet band, chest stripe, backpack, gun), poses the two-handed hold from `AimPose` / `SprintPose` / `ReloadPose` weights while the legs run the procedural walk cycle, handles hit flashes, downed collapse, nameplates and the FPP viewmodel. Also owns the interpolation buffer (`QueueSnapshot`, `RenderInterpolated`). The same class is rendered into the Locker's turntable RenderTexture via `HUD.UpdateOpPreview`.
 
 Gun visuals come from `Skins` + weapon id; `DisplayWeapon` is synced from the authoritative snapshot each tick so the body always holds the right gun.
 
@@ -766,10 +767,8 @@ optional — `ModelLibrary` returns null and the procedural stand-in remains.
   rocks, cars (`car_sedan`, `car_suv`, `car_van`).
 - KayKit City Builder: `dumpster`, `bush`, `box_A`, `box_B`, `streetlight`,
   `bench`, `firehydrant`, `trash_A`, `watertower` as street and roof dressing.
-- Grab3D characters (v1.20): `hooded-rogue-rigged`, `guitarist-rigged`,
-  `samurai-rigged` as **optional local Locker bodies**, with their extracted
-  base-colour atlases. The procedural soldier stays the default and the remote
-  body, so a missing file can never leave a player invisible.
+Characters are **procedural** (v1.21 operator pass); the v1.20 Grab3D
+  experiment was removed for style and weight reasons (see `Docs/CREDITS.md`).
 
 Trees and rocks are swapped **after** the procedural version is built: the
 old renderer is disabled while its collider and `Solid` footprint stay put.
@@ -862,27 +861,15 @@ if (model == null) { /* procedural tree already built */ }
    procedural object (disable its renderer) or its `Solid` footprint.
 4. Build. Unity imports the FBX on the next build; no prefab authoring needed.
 
-**Characters (v1.20).** The three Grab3D rigs ship as optional Locker bodies:
-`Settings.SkinCharacter` (0 = procedural soldier, 1..3 = imported) is local
-only, and `PlayerVisual.TryCharacterBody()` runs before the gun is built. It
-spawns the FBX through `ModelLibrary.SpawnLocal`, normalises it to 1.74 m,
-strips physics, puts it on the player layer, and only **then** disables the
-primitive renderers — a failed load leaves the soldier untouched. The rigs'
-`walk` / `run` takes are sampled by a two-input `AnimationMixerPlayable`
-(`DirectorUpdateMode.Manual`) whose weights follow actual player speed, with
-hand-set clip times: no AnimatorController asset, no root motion fighting the
-CharacterController. Remote players always keep the procedural body, so the
-silhouette a client sees never depends on another machine's cosmetics.
-
-The FBX importer leaves the embedded textures unmapped (the body rendered
-flat white), and Unity does not expose the embedded `*_basecolor.jpg` as a
-texture sub-asset. Each atlas was extracted verbatim from the FBX's embedded
-`Content` into `Characters/<name>_basecolor.jpg`; `PlayerVisual.CharMaterial`
-clones the build-safe `fx_standard` material, binds the atlas as `_MainTex`
-and assigns it to every renderer. The other embedded maps (normal,
-metallic-roughness) stay in the FBX and are unused. Without the atlas the
-mesh still appears, just grey — the player never disappears because a texture
-is missing.
+**Characters (v1.21 operator pass).** The block operator is the game's
+character style. It is built from primitives with two-segment arms
+(shoulder -> elbow -> glove): a shared two-handed hold is posed from three
+weights (`AimPose`, `SprintPose`, `ReloadPose`) that GameManager writes from
+the same blends that move `GunPivot`, so the hands follow the weapon through
+hip, ADS, sprint and reload. Remotes infer a sprint from speed and follow
+pitch through the gun pivot. The Locker's WEAPON FINISH now also drives the
+Kenney kit gun's two-tone colours on the local player (it was ignored before
+v1.21). The v1.20 Grab3D bodies were removed (see `Docs/CREDITS.md`).
 
 **Buildings are last.** Kenney's city kits are modular walls/roofs/windows,
 not whole buildings; using them means writing a module assembler that emits
@@ -1014,7 +1001,7 @@ the newcomer writes `lastring_diag_<ticks>.log` beside it instead of going
 silent.
 
 ```
-# rev=r11 v1.20 cols=612 phys=0 err=none
+# rev=r12 v1.21 cols=612 phys=0 err=none
 # scr=1920x1080 sa=0,0,1920,1080 sc=1.50 g=1280x720 so=0,0 touch=0 gyro=0 gyros=False gy=0 inv=False gyr=0/0 mode=3 map=2 fps=60 hz=60 hudc=1 huds=1
 12.3 rev=r10 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 rc=0.0 dp=15 bl=12 ml=4 lv=3 xp=164 ping=-1 bs=0 bt=2 x=-42.1 z=-2.9 Host Playing
 ```
@@ -1028,7 +1015,7 @@ silent.
 - `gyr` → applied gyro yaw/pitch; `gyros` → sensor availability.
 - `hz` → display refresh; `fps` → measured.
 - `sk` → streak kills / used mask (`7/4` = 7 kills, airstrike used); `ua` → UAV seconds left for the local team.
-- `gun` → `kit:blasterX` when the imported blaster loaded, `proc` for the fallback; `body` → `proc` or `char:<rig>` for the Locker body.
+- `gun` → `kit:blasterX` when the imported blaster loaded, `proc` for the fallback.
 - Solo-only QA keys: **F9** ends the practice round, **F10** grants full streak progress.
 
 ### 9.4 Soak scripts

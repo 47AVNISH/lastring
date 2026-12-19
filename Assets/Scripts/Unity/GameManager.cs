@@ -649,7 +649,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r11"; // v1.20: map maker 3, locker body, loadout, streaks
+        private const string DiagRev = "r12"; // v1.21: operator pass (two-hand hold, poses, locker turntable)
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider
@@ -845,7 +845,7 @@ namespace LastRing.Unity
                     $"dm={DomScoreA}-{DomScoreB} gt={GunTier} rc={_recoil:F1} " +
                     $"dp={WorldBuilder.Dressing} bl={WorldBuilder.Blocks} " +
                     $"ml={WorldBuilder.LayoutPieces} mc={MapLayout.Count} " +
-                    $"gun={PlayerVisual.LastGun} body={PlayerVisual.LastBody} " +
+                    $"gun={PlayerVisual.LastGun} " +
                     $"sk={Local.DisplayStreakKills}/{Local.DisplayStreakUsed} " +
                     $"ua={(Sim != null ? Mathf.CeilToInt(MyTeam == Team.Alpha ? Sim.UavA : Sim.UavB) : 0)} " +
                     $"lv={Profile.Level} xp={Profile.Xp} ping={PingMs} " +
@@ -2805,13 +2805,13 @@ namespace LastRing.Unity
                 if (Local.Visual != null && Local.Visual.GunPivot != null)
                 {
                     var gp = Local.Visual.GunPivot;
+                    // The operator's arms follow the same blends as the gun.
+                    Local.Visual.AimPose = _aimPose;
+                    Local.Visual.SprintPose = _sprintPose;
+                    Local.Visual.ReloadPose = _reloadPose;
                     Vector3 hold = Vector3.Lerp(GunPivotHip, GunPivotAim, _aimPose);
                     hold = Vector3.Lerp(hold, GunPivotSprint, _sprintPose);
                     hold = Vector3.Lerp(hold, GunPivotReload, _reloadPose);
-                    // Imported Locker bodies sit a little wider than the
-                    // block soldier; clear the silhouette so the blaster
-                    // stays readable over the right shoulder.
-                    if (Local.Visual.HasCharBody) hold += CharGunShift;
                     // Weapon recoil: a short shove back/up that decays. The
                     // camera climb is applied separately in CameraRig; this is
                     // what the player sees on the model itself.
@@ -3057,14 +3057,10 @@ namespace LastRing.Unity
 
         /// <summary>Local player's gun-anchor poses: relaxed hip carry vs the
         /// raised shoulder-aim (optic toward the crosshair).</summary>
-        private static readonly Vector3 GunPivotHip = new Vector3(0.56f, 1.34f, 0.16f);
-        private static readonly Vector3 GunPivotAim = new Vector3(0.40f, 1.50f, 0.30f);
-        private static readonly Vector3 GunPivotSprint = new Vector3(0.54f, 1.16f, 0.06f);
-        private static readonly Vector3 GunPivotReload = new Vector3(0.50f, 1.22f, 0.14f);
-        // Imported Locker bodies are a touch wider at the shoulders than the
-        // block soldier, so park the gun further out; the old inward shift
-        // buried the model behind the arm and it vanished from the view.
-        private static readonly Vector3 CharGunShift = new Vector3(0.10f, -0.02f, 0.04f);
+        private static readonly Vector3 GunPivotHip = new Vector3(0.34f, 1.25f, 0.34f);
+        private static readonly Vector3 GunPivotAim = new Vector3(0.30f, 1.48f, 0.40f);
+        private static readonly Vector3 GunPivotSprint = new Vector3(0.32f, 1.14f, 0.28f);
+        private static readonly Vector3 GunPivotReload = new Vector3(0.30f, 1.18f, 0.30f);
         private float _sprintPose;             // smoothed lowered-weapon blend
         private float _reloadPose;             // smoothed reload-tilt blend
         private float _stepAcc;                // footstep cadence accumulator

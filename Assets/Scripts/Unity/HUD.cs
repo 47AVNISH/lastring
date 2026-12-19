@@ -84,6 +84,7 @@ namespace LastRing.Unity
         private void OnDestroy()
         {
             if (I == this) I = null;
+            DisposeOpPreview();
         }
 
         /// <summary>Open the settings overlay (pause menu's SETTINGS row is
@@ -157,6 +158,7 @@ namespace LastRing.Unity
                 // mid-match).
                 if (_lockerOpen && _gm.Mode != AppMode.Menu) _lockerOpen = false;
                 if (_lockerOpen) DrawLocker(w, h);
+                else if (_opRt != null) DisposeOpPreview();
 
                 // Loadout is the gameplay twin of the Locker: pick the spawn
                 // primary before hosting or joining.
@@ -1853,12 +1855,6 @@ namespace LastRing.Unity
             float x = w * 0.5f - 330f;
             float y = 136f;
 
-            // Optional imported bodies (CC0 grab3d.com). DEFAULT keeps the
-            // shipped procedural soldier; a missing model falls back to it.
-            LockerRow(x, y, "CHARACTER MODEL", Skins.CharNames,
-                ref Settings.SkinCharacter, Skins.CharSwatch);
-            y += 122f;
-
             LockerRow(x, y, "CHARACTER OUTFIT", Skins.OutfitNames,
                 ref Settings.SkinOutfit, i =>
                 {
@@ -1884,12 +1880,134 @@ namespace LastRing.Unity
                 });
             y += 118f;
 
+            // Live operator preview: a private camera renders the real
+            // PlayerVisual (selected outfit + gun finish) into a texture
+            // beside the swatches, turning slowly so every side reads.
+            var pr = new Rect(w - 318f, 136f, 292f, 430f);
+            DrawPanel(pr, 0.55f);
+            var cap = new GUIStyle(_small);
+            cap.fontSize = 13;
+            cap.alignment = TextAnchor.MiddleCenter;
+            cap.normal.textColor = new Color(1f, 1f, 1f, 0.65f);
+            GUI.Label(new Rect(pr.x, pr.yMax + 6f, pr.width, 20f),
+                "OPERATOR  ·  " + Skins.OutfitNames[
+                    Mathf.Clamp(Settings.SkinOutfit, 0, Skins.OutfitNames.Length - 1)], cap);
+            if (Event.current.type == EventType.Repaint)
+            {
+                UpdateOpPreview();
+                if (_opRt != null)
+                    GUI.DrawTexture(new Rect(pr.x + 4f, pr.y + 4f,
+                        pr.width - 8f, pr.height - 8f), _opRt);
+            }
+
             if (Button(new Rect(w * 0.5f - 130, y, 260, 52), "BACK", _btnBig))
             {
                 Settings.Save();
                 _lockerOpen = false;
                 Sfx.Play("click", 0.6f);
             }
+        }
+
+        /* ---- Locker operator turntable (v1.21) ---- */
+
+        private const int OpPreviewLayer = 30;
+        private const int OpPreviewMask = 1 << OpPreviewLayer;
+        private RenderTexture _opRt;
+        private Camera _opCam;
+        private Transform _opRoot;
+        private PlayerVisual _opVisual;
+        private GameObject _opKey, _opRim;
+        private int _opShownOutfit = -1, _opShownWeapon = -1;
+        private float _opYaw = 18f;
+
+        private void DisposeOpPreview()
+        {
+            if (_opRoot != null) Destroy(_opRoot.gameObject);
+            if (_opCam != null) Destroy(_opCam.gameObject);
+            if (_opKey != null) Destroy(_opKey);
+            if (_opRim != null) Destroy(_opRim);
+            if (_opRt != null) { _opRt.Release(); Destroy(_opRt); }
+            _opRoot = null; _opCam = null; _opKey = null; _opRim = null; _opRt = null;
+            _opVisual = null; _opShownOutfit = -1; _opShownWeapon = -1;
+        }
+
+        private void EnsureOpPreview()
+        {
+            if (_opRt != null) return;
+            const float ox = 0f, oy = -400f, oz = 0f;
+            _opRt = new RenderTexture(284, 422, 24, RenderTextureFormat.ARGB32)
+            {
+                name = "OpPreviewRT",
+                antiAliasing = 2,
+                filterMode = FilterMode.Bilinear,
+            };
+            var camGo = new GameObject("OpPreviewCam");
+            _opCam = camGo.AddComponent<Camera>();
+            _opCam.enabled = false;               // rendered by hand per Repaint
+            _opCam.targetTexture = _opRt;
+            _opCam.clearFlags = CameraClearFlags.SolidColor;
+            _opCam.backgroundColor = new Color(0.07f, 0.085f, 0.105f, 1f);
+            _opCam.cullingMask = OpPreviewMask;
+            _opCam.fieldOfView = 28f;
+            _opCam.nearClipPlane = 0.1f;
+            _opCam.farClipPlane = 15f;
+            _opCam.allowHDR = false;
+            // 6 m back: the portrait RT's horizontal FOV is narrow, and
+            // the rifle needs ~1 m each side to never clip while turning.
+            camGo.transform.position = new Vector3(ox, oy + 1.00f, oz + 6.0f);
+            camGo.transform.LookAt(new Vector3(ox, oy + 0.92f, oz));
+
+            var rootGo = new GameObject("OpPreviewRoot");
+            rootGo.transform.position = new Vector3(ox, oy, oz);
+            _opRoot = rootGo.transform;
+
+            _opKey = MakePreviewLight("OpKeyLight", new Vector3(42f, 158f, 0f), 1.05f,
+                new Color(1f, 0.97f, 0.92f));
+            _opRim = MakePreviewLight("OpRimLight", new Vector3(18f, -38f, 0f), 0.45f,
+                new Color(0.62f, 0.75f, 1f));
+        }
+
+        private static GameObject MakePreviewLight(string name, Vector3 euler,
+            float intensity, Color c)
+        {
+            var go = new GameObject(name);
+            var l = go.AddComponent<Light>();
+            l.type = LightType.Directional;
+            l.color = c;
+            l.intensity = intensity;
+            l.shadows = LightShadows.None;
+            l.cullingMask = OpPreviewMask;
+            go.transform.rotation = Quaternion.Euler(euler);
+            return go;
+        }
+
+        private static void SetPreviewLayer(GameObject go)
+        {
+            go.layer = OpPreviewLayer;
+            foreach (Transform c in go.transform) SetPreviewLayer(c.gameObject);
+        }
+
+        private void UpdateOpPreview()
+        {
+            EnsureOpPreview();
+            // Rebuild only when the palette actually changed: the operator is
+            // the real PlayerVisual, so the preview cannot drift from play.
+            if (_opVisual == null || Settings.SkinOutfit != _opShownOutfit
+                || Settings.SkinWeapon != _opShownWeapon)
+            {
+                if (_opVisual != null) Destroy(_opVisual.gameObject);
+                var go = PlayerVisual.Create(0, "preview", Team.Alpha, isLocal: true,
+                    root: _opRoot, outfit: Settings.SkinOutfit);
+                go.transform.localPosition = Vector3.zero;
+                go.transform.localRotation = Quaternion.identity;
+                SetPreviewLayer(go.gameObject);
+                _opVisual = go.GetComponent<PlayerVisual>();
+                _opShownOutfit = Settings.SkinOutfit;
+                _opShownWeapon = Settings.SkinWeapon;
+            }
+            _opYaw = Mathf.Repeat(_opYaw + Time.unscaledDeltaTime * 26f, 360f);
+            _opRoot.localRotation = Quaternion.Euler(0f, _opYaw, 0f);
+            if (_opCam != null) _opCam.Render();
         }
 
         private void LockerRow(float x, float y, string title, string[] names,

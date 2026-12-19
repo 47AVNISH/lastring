@@ -12,7 +12,6 @@ namespace LastRing.Unity
         public const int OutfitCount = 6;
         public const int WeaponCount = 6;
         public const int VehicleCount = 6;
-        public const int CharCount = 4;
 
         public static readonly string[] OutfitNames =
         { "RANGER", "JUNGLE", "DESERT", "URBAN", "ARCTIC", "NIGHT OPS" };
@@ -22,44 +21,6 @@ namespace LastRing.Unity
 
         public static readonly string[] VehicleNames =
         { "OLIVE", "SAND", "URBAN", "CRIMSON", "ICE", "BLACK" };
-
-        /// <summary>Optional imported bodies (v1.20). Index 0 is the shipped
-        /// procedural soldier; 1..3 are CC0 grab3d.com rigged characters that
-        /// only replace the LOCAL player's body when the file is present, so a
-        /// missing model always falls back to the soldier.</summary>
-        public static readonly string[] CharNames =
-        { "DEFAULT", "HOODED ROGUE", "GUITARIST", "SAMURAI" };
-
-        private static readonly string[] CharKeys =
-        {
-            null,
-            "Characters/hooded-rogue-rigged",
-            "Characters/guitarist-rigged",
-            "Characters/samurai-rigged",
-        };
-
-        public static string CharKey(int idx)
-        {
-            int i = ((idx % CharCount) + CharCount) % CharCount;
-            return CharKeys[i];
-        }
-
-        /// <summary>Locker swatch colours for a body choice: a readable
-        /// three-band card without rendering a full character preview.</summary>
-        public static Color[] CharSwatch(int idx)
-        {
-            switch (((idx % CharCount) + CharCount) % CharCount)
-            {
-                case 1: return new[] { new Color(0.30f, 0.27f, 0.40f),
-                    new Color(0.55f, 0.50f, 0.62f), new Color(0.20f, 0.18f, 0.26f) };
-                case 2: return new[] { new Color(0.56f, 0.24f, 0.20f),
-                    new Color(0.30f, 0.36f, 0.52f), new Color(0.80f, 0.74f, 0.60f) };
-                case 3: return new[] { new Color(0.28f, 0.25f, 0.26f),
-                    new Color(0.72f, 0.18f, 0.16f), new Color(0.80f, 0.64f, 0.30f) };
-                default: return new[] { new Color(0.40f, 0.44f, 0.50f),
-                    new Color(0.22f, 0.25f, 0.30f), new Color(0.62f, 0.66f, 0.72f) };
-            }
-        }
 
         private static readonly Color AlphaTeam = new Color(0.25f, 0.5f, 0.95f);
         private static readonly Color BravoTeam = new Color(0.95f, 0.32f, 0.28f);

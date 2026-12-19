@@ -1,7 +1,5 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.Animations;
-using UnityEngine.Playables;
 using LastRing.Core;
 
 namespace LastRing.Unity
@@ -45,27 +43,18 @@ namespace LastRing.Unity
         public Vector3 SightLocal = new Vector3(0f, 0.1f, 0.3f);
 
         private Transform _mesh;           // container — whole soldier hides while dead
-        private Transform _legL, _legR, _armL, _armR;
+        private Transform _legL, _legR, _armL, _armR, _elbowL, _elbowR;
+
+        // Pose weights for the two-handed hold. GameManager writes the local
+        // player's weights from the same blends that move GunPivot; remotes
+        // infer a sprint from speed. Smoothed here so a pose change eases.
+        public float AimPose, SprintPose, ReloadPose;
+        private float _poseAim, _poseSprint, _poseReload;
         private GameObject _gunModel;
         private GameObject _muzzle;
         private float _muzzleT;
         private WeaponId _builtWeapon = WeaponId.None;
         private byte _builtRarity = 255;
-
-        // Optional imported body (Locker skin): procedural parts stay built
-        // as the fallback and are only hidden; the walk/run takes from the
-        // FBX are sampled by a tiny manual Playable mixer.
-        private bool _charBody;
-        private bool _charReady;
-        private Animator _charAnim;
-        private PlayableGraph _charGraph;
-        private AnimationMixerPlayable _charMixer;
-        private AnimationClipPlayable _charWalk, _charRun;
-        private float _charWalkLen = 1f, _charRunLen = 1f, _charWalkT, _charRunT;
-
-        /// <summary>True when the local player wears an imported Locker body
-        /// (GameManager nudges the gun hold inward to match its silhouette).</summary>
-        public bool HasCharBody => _charBody;
 
         // Hit flash (torso/head flash white).
         private readonly List<Renderer> _flashRends = new List<Renderer>();
@@ -104,115 +93,122 @@ namespace LastRing.Unity
             Skins.Outfit(Team, Outfit, out Color baseCol, out Color teamDark,
                 out Color gear, out Color sleeve, out Color pants);
             if (IsLocal) baseCol = Color.Lerp(baseCol, Color.white, 0.12f);
-            var skin = new Color(0.87f, 0.66f, 0.52f);
+            var skin = new Color(0.80f, 0.60f, 0.47f);
+            var teamCol = Team == Team.Alpha
+                ? new Color(0.25f, 0.50f, 0.95f)
+                : Team == Team.Bravo ? new Color(0.95f, 0.32f, 0.28f)
+                : new Color(0.70f, 0.72f, 0.75f);
 
             _mesh = new GameObject("mesh").transform;
             _mesh.SetParent(transform, false);
 
-            var dark = new Color(0.16f, 0.17f, 0.19f);      // straps, soles
-            var strapC = new Color(0.22f, 0.23f, 0.25f);
+            var dark = new Color(0.14f, 0.15f, 0.17f);      // boots, gloves, mask
+            var strapC = new Color(0.21f, 0.22f, 0.24f);
+            var packC = new Color(0.26f, 0.27f, 0.29f);
 
-            // Torso + plate carrier: base shirt, carrier vest, two front
-            // plates, back plate, and a camo accent stripe per outfit.
-            var torso = AddCube(_mesh, "torso", new Vector3(0f, 1.18f, 0f),
-                new Vector3(0.52f, 0.55f, 0.30f), baseCol);
-            var vest = AddCube(_mesh, "vest", new Vector3(0f, 1.15f, 0.005f),
-                new Vector3(0.56f, 0.44f, 0.38f), gear);
-            AddCube(_mesh, "plateL", new Vector3(-0.13f, 1.20f, 0.20f),
-                new Vector3(0.20f, 0.28f, 0.035f), teamDark);
-            AddCube(_mesh, "plateR", new Vector3(0.13f, 1.20f, 0.20f),
-                new Vector3(0.20f, 0.28f, 0.035f), teamDark);
-            AddCube(_mesh, "plateBack", new Vector3(0f, 1.20f, -0.20f),
-                new Vector3(0.42f, 0.30f, 0.035f), teamDark);
-            AddCube(_mesh, "camoStripe", new Vector3(0f, 1.02f, 0f),
-                new Vector3(0.545f, 0.075f, 0.325f),
+            // ---- torso: hips -> abdomen -> chest, with a plate carrier and
+            // a bright team stripe so the side reads at 40 m.
+            AddCube(_mesh, "pelvis", new Vector3(0f, 0.96f, 0f),
+                new Vector3(0.42f, 0.16f, 0.27f), pants);
+            var abdomen = AddCube(_mesh, "abdomen", new Vector3(0f, 1.08f, 0f),
+                new Vector3(0.41f, 0.18f, 0.26f), baseCol);
+            var torso = AddCube(_mesh, "torso", new Vector3(0f, 1.30f, 0f),
+                new Vector3(0.50f, 0.34f, 0.30f), baseCol);
+            var vest = AddCube(_mesh, "vest", new Vector3(0f, 1.27f, 0.005f),
+                new Vector3(0.54f, 0.34f, 0.36f), gear);
+            AddCube(_mesh, "yoke", new Vector3(0f, 1.455f, 0f),
+                new Vector3(0.62f, 0.085f, 0.30f), gear);
+            AddCube(_mesh, "chestStripe", new Vector3(0f, 1.39f, 0.185f),
+                new Vector3(0.50f, 0.055f, 0.025f), teamCol);
+            AddCube(_mesh, "plateL", new Vector3(-0.13f, 1.24f, 0.195f),
+                new Vector3(0.19f, 0.22f, 0.035f), teamDark);
+            AddCube(_mesh, "plateR", new Vector3(0.13f, 1.24f, 0.195f),
+                new Vector3(0.19f, 0.22f, 0.035f), teamDark);
+            AddCube(_mesh, "plateBack", new Vector3(0f, 1.28f, -0.195f),
+                new Vector3(0.40f, 0.28f, 0.035f), teamDark);
+            AddCube(_mesh, "camoStripe", new Vector3(0f, 1.125f, 0f),
+                new Vector3(0.47f, 0.06f, 0.31f),
                 Color.Lerp(baseCol, gear, 0.65f));
-            // Shoulder pads read the team colour at a glance.
-            AddCube(_mesh, "padL", new Vector3(-0.315f, 1.40f, 0f),
-                new Vector3(0.14f, 0.12f, 0.30f), teamDark);
-            AddCube(_mesh, "padR", new Vector3(0.315f, 1.40f, 0f),
-                new Vector3(0.14f, 0.12f, 0.30f), teamDark);
+            AddCube(_mesh, "padL", new Vector3(-0.335f, 1.455f, 0f),
+                new Vector3(0.16f, 0.11f, 0.30f), teamDark);
+            AddCube(_mesh, "padR", new Vector3(0.335f, 1.455f, 0f),
+                new Vector3(0.16f, 0.11f, 0.30f), teamDark);
 
             // Utility belt + three pouches (mag, medical, grenade).
-            AddCube(_mesh, "belt", new Vector3(0f, 0.945f, 0f),
-                new Vector3(0.50f, 0.09f, 0.33f), strapC);
-            AddCube(_mesh, "pouchMag", new Vector3(-0.17f, 0.88f, 0.16f),
-                new Vector3(0.11f, 0.13f, 0.08f), gear);
-            AddCube(_mesh, "pouchMed", new Vector3(0.0f, 0.88f, 0.17f),
+            AddCube(_mesh, "belt", new Vector3(0f, 0.995f, 0f),
+                new Vector3(0.45f, 0.075f, 0.30f), strapC);
+            AddCube(_mesh, "pouchMag", new Vector3(-0.16f, 0.94f, 0.165f),
+                new Vector3(0.11f, 0.13f, 0.075f), gear);
+            AddCube(_mesh, "pouchMed", new Vector3(0f, 0.94f, 0.17f),
                 new Vector3(0.12f, 0.12f, 0.07f), new Color(0.75f, 0.2f, 0.18f));
-            AddCube(_mesh, "pouchGren", new Vector3(0.17f, 0.88f, 0.16f),
-                new Vector3(0.10f, 0.13f, 0.08f), gear);
+            AddCube(_mesh, "pouchGren", new Vector3(0.16f, 0.94f, 0.165f),
+                new Vector3(0.10f, 0.13f, 0.075f), gear);
 
             // Backpack with straps + bedroll on top.
-            AddCube(_mesh, "pack", new Vector3(0f, 1.24f, -0.28f),
-                new Vector3(0.36f, 0.44f, 0.18f), new Color(0.28f, 0.29f, 0.31f));
-            AddCube(_mesh, "packRoll", new Vector3(0f, 1.49f, -0.26f),
-                new Vector3(0.30f, 0.10f, 0.14f), gear);
-            AddCube(_mesh, "strapL", new Vector3(-0.14f, 1.22f, 0.185f),
-                new Vector3(0.05f, 0.34f, 0.02f), dark);
-            AddCube(_mesh, "strapR", new Vector3(0.14f, 1.22f, 0.185f),
-                new Vector3(0.05f, 0.34f, 0.02f), dark);
+            AddCube(_mesh, "pack", new Vector3(0f, 1.29f, -0.27f),
+                new Vector3(0.34f, 0.40f, 0.17f), packC);
+            AddCube(_mesh, "packRoll", new Vector3(0f, 1.52f, -0.25f),
+                new Vector3(0.29f, 0.10f, 0.14f), gear);
+            AddCube(_mesh, "packStrapL", new Vector3(-0.13f, 1.30f, 0.188f),
+                new Vector3(0.045f, 0.30f, 0.02f), dark);
+            AddCube(_mesh, "packStrapR", new Vector3(0.13f, 1.30f, 0.188f),
+                new Vector3(0.045f, 0.30f, 0.02f), dark);
 
-            // Head, visor and team helmet with a brim + NVG stub.
-            var head = AddSphere(_mesh, "head", new Vector3(0f, 1.62f, 0f),
-                new Vector3(0.42f, 0.42f, 0.42f), skin);
-            var helmet = AddSphere(_mesh, "helmet", new Vector3(0f, 1.67f, 0f),
-                new Vector3(0.50f, 0.36f, 0.50f), teamDark);
-            AddCube(_mesh, "helmetBrim", new Vector3(0f, 1.60f, 0.20f),
-                new Vector3(0.46f, 0.045f, 0.14f), teamDark);
-            AddCube(_mesh, "visor", new Vector3(0f, 1.60f, 0.215f),
-                new Vector3(0.30f, 0.10f, 0.03f),
-                new Color(0.10f, 0.16f, 0.20f));
-            AddCube(_mesh, "nvg", new Vector3(0f, 1.77f, 0.16f),
-                new Vector3(0.09f, 0.07f, 0.14f), dark);
+            // ---- head: neck, face, balaclava, helmet with a team band,
+            // goggles and an offset NVG stub.
+            AddCube(_mesh, "neck", new Vector3(0f, 1.53f, 0f),
+                new Vector3(0.16f, 0.09f, 0.16f), dark);
+            var head = AddSphere(_mesh, "head", new Vector3(0f, 1.66f, 0.01f),
+                new Vector3(0.37f, 0.38f, 0.38f), skin);
+            AddCube(_mesh, "mask", new Vector3(0f, 1.58f, 0.17f),
+                new Vector3(0.26f, 0.12f, 0.09f), dark);
+            var helmet = AddSphere(_mesh, "helmet", new Vector3(0f, 1.715f, 0f),
+                new Vector3(0.46f, 0.33f, 0.47f), teamDark);
+            AddCube(_mesh, "helmetBand", new Vector3(0f, 1.72f, 0f),
+                new Vector3(0.47f, 0.055f, 0.48f), teamCol);
+            AddCube(_mesh, "helmetBrim", new Vector3(0f, 1.655f, 0.19f),
+                new Vector3(0.44f, 0.04f, 0.13f), teamDark);
+            AddCube(_mesh, "visor", new Vector3(0f, 1.665f, 0.20f),
+                new Vector3(0.31f, 0.085f, 0.035f),
+                new Color(0.08f, 0.13f, 0.17f));
+            AddCube(_mesh, "lens", new Vector3(0f, 1.668f, 0.222f),
+                new Vector3(0.24f, 0.04f, 0.012f),
+                new Color(0.35f, 0.65f, 0.75f));
+            AddCube(_mesh, "nvg", new Vector3(0.11f, 1.80f, 0.10f),
+                new Vector3(0.075f, 0.07f, 0.13f), dark);
 
-            // Limbs hang from hip/shoulder pivots so they can swing.
-            // Legs span y −0.02..0.92: feet kiss the ground (no float) and
-            // the top overlaps the torso bottom (no hip gap).
-            _legL = AddLimb(_mesh, "legL", new Vector3(-0.14f, 0.92f, 0f),
-                new Vector3(0.20f, 0.94f, 0.22f), pants, -0.47f);
-            _legR = AddLimb(_mesh, "legR", new Vector3(0.14f, 0.92f, 0f),
-                new Vector3(0.20f, 0.94f, 0.22f), pants, -0.47f);
-            _armL = AddLimb(_mesh, "armL", new Vector3(-0.36f, 1.40f, 0f),
-                new Vector3(0.15f, 0.52f, 0.16f), sleeve, -0.26f);
-            _armR = AddLimb(_mesh, "armR", new Vector3(0.36f, 1.40f, 0f),
-                new Vector3(0.15f, 0.52f, 0.16f), sleeve, -0.26f);
-            _armL.localRotation = Quaternion.Euler(8f, 0f, 0f);
-            _armR.localRotation = Quaternion.Euler(8f, 0f, 0f);
-
-            // Kit hung on the limbs: boots, knee pads, gloves. They are
-            // children of the limb pivots so the walk cycle carries them.
+            // ---- legs: one piece each (the walk cycle swings at the hip),
+            // with boots, cuffs, knee pads and a thigh holster/pouch.
+            _legL = AddLimb(_mesh, "legL", new Vector3(-0.135f, 0.94f, 0f),
+                new Vector3(0.205f, 0.92f, 0.23f), pants, -0.46f);
+            _legR = AddLimb(_mesh, "legR", new Vector3(0.135f, 0.94f, 0f),
+                new Vector3(0.205f, 0.92f, 0.23f), pants, -0.46f);
             foreach (var leg in new[] { _legL, _legR })
             {
-                AddCube(leg, "boot", new Vector3(0f, -0.93f, 0.045f),
-                    new Vector3(0.21f, 0.12f, 0.30f), dark);
-                AddCube(leg, "bootCuff", new Vector3(0f, -0.82f, 0f),
-                    new Vector3(0.215f, 0.10f, 0.225f), gear);
-                AddCube(leg, "kneePad", new Vector3(0f, -0.44f, 0.115f),
-                    new Vector3(0.17f, 0.14f, 0.06f), teamDark);
+                AddCube(leg, "boot", new Vector3(0f, -0.915f, 0.045f),
+                    new Vector3(0.22f, 0.13f, 0.31f), dark);
+                AddCube(leg, "bootCuff", new Vector3(0f, -0.80f, 0f),
+                    new Vector3(0.225f, 0.10f, 0.24f), gear);
+                AddCube(leg, "kneePad", new Vector3(0f, -0.46f, 0.12f),
+                    new Vector3(0.175f, 0.15f, 0.06f), teamDark);
             }
-            foreach (var arm in new[] { _armL, _armR })
-            {
-                AddCube(arm, "glove", new Vector3(0f, -0.55f, 0.01f),
-                    new Vector3(0.15f, 0.10f, 0.17f), dark);
-                AddCube(arm, "armBand", new Vector3(0f, -0.18f, 0f),
-                    new Vector3(0.155f, 0.07f, 0.165f), teamDark);
-            }
+            AddCube(_legR, "holster", new Vector3(0.115f, -0.26f, 0.01f),
+                new Vector3(0.06f, 0.19f, 0.11f), dark);
+            AddCube(_legL, "thighPouch", new Vector3(-0.11f, -0.28f, 0.02f),
+                new Vector3(0.05f, 0.13f, 0.10f), gear);
 
-            // Optional imported body (Locker → CHARACTER MODEL). Local-only:
-            // remote players keep the procedural soldier so every machine
-            // reads the same silhouettes and nothing new needs networking.
-            // Runs before the gun is built so its renderers are not hidden.
-            if (IsLocal) TryCharacterBody();
+            // ---- arms: shoulder -> elbow -> glove so the operator can hold
+            // the gun in both hands instead of swinging two planks.
+            _armL = BuildArm("armL", -0.345f, sleeve, teamDark, teamCol, gear,
+                dark, out _elbowL);
+            _armR = BuildArm("armR", 0.345f, sleeve, teamDark, teamCol, gear,
+                dark, out _elbowR);
 
-            // Gun arm: pivot tilts with aim pitch (kept public — GameManager
-            // writes pitch directly on player-joined/solo frames).
+            // Gun pivot: in front of the right chest, where the posed hands
+            // meet. GameManager moves this for aim / sprint / reload.
             var pivot = new GameObject("gunPivot");
             pivot.transform.SetParent(_mesh, false);
-            // Parked well outside the right arm (outer edge x≈0.435) so a
-            // readable slice of the gun clears the body silhouette from the
-            // over-right-shoulder camera instead of hiding behind it.
-            pivot.transform.localPosition = new Vector3(0.56f, 1.34f, 0.16f);
+            pivot.transform.localPosition = new Vector3(0.34f, 1.25f, 0.34f);
             GunPivot = pivot.transform;
 
             // Muzzle flash — hidden until a shot.
@@ -230,6 +226,7 @@ namespace LastRing.Unity
 
             RegisterFlash(torso, baseCol);
             RegisterFlash(vest, gear);
+            RegisterFlash(abdomen, baseCol);
             RegisterFlash(head, skin);
             RegisterFlash(helmet, teamDark);
 
@@ -251,147 +248,30 @@ namespace LastRing.Unity
             _lastPos = transform.position;
         }
 
-        /* ---------------- optional imported body (Locker) ---------------- */
-
-        /// <summary>Diagnostic: which body the last local PlayerVisual used
-        /// ("proc" or "char:hooded-rogue-rigged").</summary>
-        public static string LastBody = "?";
-
-        /// <summary>Swap the procedural soldier for an optional imported
-        /// body when the local player picked one in the Locker. Returns true
-        /// only when the model actually loaded; anything missing leaves the
-        /// primitive soldier untouched (the whole pack is optional).</summary>
-        private bool TryCharacterBody()
+        /// <summary>Two-segment arm: shoulder pivot with an elbow child.
+        /// Positive x = the player's right arm.</summary>
+        private Transform BuildArm(string name, float x, Color sleeveC, Color padC,
+            Color bandC, Color cuffC, Color gloveC, out Transform elbow)
         {
-            LastBody = "proc";
-            if (!IsLocal || Settings.SkinCharacter <= 0) return false;
-            string key = Skins.CharKey(Settings.SkinCharacter);
-            if (string.IsNullOrEmpty(key) || !ModelLibrary.Has(key)) return false;
-
-            // Hide the primitive parts only after the imported model exists,
-            // so a failed spawn can never leave an invisible player. Collect
-            // them first: the imported model adds renderers of its own.
-            var parts = _mesh.GetComponentsInChildren<Renderer>(true);
-            var model = ModelLibrary.SpawnLocal(key, _mesh, 1.74f, ModelLibrary.Fit.Height);
-            if (model == null) return false;
-            foreach (var r in parts)
-                if (r != null) r.enabled = false;
-
-            // The FBX importer does not pull the embedded atlas out into a
-            // texture the Standard shader can read, so the body would render
-            // flat white. The base-colour atlas extracted beside each FBX
-            // (Resources/Models/Characters/*_basecolor.jpg) dresses every
-            // renderer instead; missing atlas keeps the grey mesh rather
-            // than hiding the player.
-            var bodyMat = CharMaterial(key);
-            foreach (var r in model.GetComponentsInChildren<Renderer>(true))
-            {
-                if (r is SkinnedMeshRenderer smr) smr.updateWhenOffscreen = true;
-                if (bodyMat != null)
-                {
-                    var mats = r.sharedMaterials;
-                    for (int i = 0; i < mats.Length; i++) mats[i] = bodyMat;
-                    r.sharedMaterials = mats;
-                }
-            }
-            ModelLibrary.SetLayer(model, 9);
-
-            // The rigs carry their own walk / run takes. Sample them with a
-            // two-input mixer driven by actual player speed: no controller
-            // asset to create and no root motion to fight the controller.
-            var clips = Resources.LoadAll<AnimationClip>("Models/" + key);
-            AnimationClip walk = null, run = null;
-            for (int i = 0; i < clips.Length; i++)
-            {
-                var c = clips[i];
-                if (c == null) continue;
-                string n = c.name.ToLowerInvariant();
-                if (n.Contains("walk")) walk = c;
-                else if (n.Contains("run")) run = c;
-            }
-            if (walk != null || run != null)
-            {
-                _charAnim = model.GetComponentInChildren<Animator>();
-                if (_charAnim == null) _charAnim = model.AddComponent<Animator>();
-                _charAnim.applyRootMotion = false;
-                _charAnim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-
-                _charGraph = PlayableGraph.Create("LastRingChar");
-                _charGraph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
-                _charMixer = AnimationMixerPlayable.Create(_charGraph, 2);
-                _charWalk = AnimationClipPlayable.Create(_charGraph, walk ?? run);
-                _charRun = AnimationClipPlayable.Create(_charGraph, run ?? walk);
-                _charWalk.SetApplyFootIK(false);
-                _charRun.SetApplyFootIK(false);
-                _charGraph.Connect(_charWalk, 0, _charMixer, 0);
-                _charGraph.Connect(_charRun, 0, _charMixer, 1);
-                _charMixer.SetInputWeight(0, 1f);
-                _charMixer.SetInputWeight(1, 0f);
-                var output = AnimationPlayableOutput.Create(_charGraph, "char", _charAnim);
-                output.SetSourcePlayable(_charMixer);
-                _charGraph.Play();
-                _charWalkLen = Mathf.Max(0.05f, (float)(walk ?? run).length);
-                _charRunLen = Mathf.Max(0.05f, (float)(run ?? walk).length);
-                _charReady = true;
-            }
-
-            _charBody = true;
-            LastBody = "char:" + key.Substring(key.LastIndexOf('/') + 1);
-            return true;
-        }
-
-        private static readonly Dictionary<string, Material> CharMats =
-            new Dictionary<string, Material>();
-
-        private static Material CharMaterial(string key)
-        {
-            if (CharMats.TryGetValue(key, out var cached)) return cached;
-            var tex = Resources.Load<Texture2D>("Models/" + key + "_basecolor");
-            if (tex == null)
-            {
-                CharMats[key] = null;
-                return null;
-            }
-            var m = Fx.Std(Color.white);
-            m.name = "char_" + key.Substring(key.LastIndexOf('/') + 1);
-            m.mainTexture = tex;
-            m.SetFloat("_Glossiness", 0.22f);
-            m.SetFloat("_Metallic", 0f);
-            CharMats[key] = m;
-            return m;
-        }
-
-        private void UpdateCharAnim(float dt)
-        {
-            if (!_charBody || !_charReady || !_charGraph.IsValid()) return;
-            float speed = Mathf.Max(0f, _speed);
-            float blend;
-            if (speed <= 0.15f)
-            {
-                // Stand on the walk take's first frame; snapping at a stop is
-                // less distracting than freezing mid-stride.
-                _charWalkT = 0f;
-                _charRunT = 0f;
-                blend = 0f;
-            }
-            else
-            {
-                blend = Mathf.Clamp01((speed - 2.6f) / 2.0f);
-                _charWalkT = Mathf.Repeat(_charWalkT +
-                    dt * Mathf.Clamp(speed / 1.9f, 0.45f, 2.4f), _charWalkLen);
-                _charRunT = Mathf.Repeat(_charRunT +
-                    dt * Mathf.Clamp(speed / 4.8f, 0.5f, 2.2f), _charRunLen);
-            }
-            _charMixer.SetInputWeight(0, 1f - blend);
-            _charMixer.SetInputWeight(1, blend);
-            _charWalk.SetTime(_charWalkT);
-            _charRun.SetTime(_charRunT);
-            _charGraph.Evaluate(0f);
-        }
-
-        private void OnDestroy()
-        {
-            if (_charGraph.IsValid()) _charGraph.Destroy();
+            var shoulder = new GameObject(name).transform;
+            shoulder.SetParent(_mesh, false);
+            shoulder.localPosition = new Vector3(x, 1.44f, 0f);
+            AddCube(shoulder, name + "_upper", new Vector3(0f, -0.16f, 0f),
+                new Vector3(0.15f, 0.32f, 0.16f), sleeveC);
+            AddCube(shoulder, "shoulderPad", new Vector3(Mathf.Sign(x) * 0.02f, -0.015f, 0f),
+                new Vector3(0.175f, 0.115f, 0.22f), padC);
+            AddCube(shoulder, name + "_band", new Vector3(0f, -0.235f, 0f),
+                new Vector3(0.158f, 0.052f, 0.170f), bandC);
+            elbow = new GameObject(name + "_elbow").transform;
+            elbow.SetParent(shoulder, false);
+            elbow.localPosition = new Vector3(0f, -0.32f, 0f);
+            AddCube(elbow, name + "_fore", new Vector3(0f, -0.14f, 0f),
+                new Vector3(0.132f, 0.28f, 0.142f), sleeveC);
+            AddCube(elbow, name + "_cuff", new Vector3(0f, -0.235f, 0f),
+                new Vector3(0.142f, 0.055f, 0.152f), cuffC);
+            AddCube(elbow, "glove", new Vector3(0f, -0.30f, 0.01f),
+                new Vector3(0.14f, 0.105f, 0.155f), gloveC);
+            return shoulder;
         }
 
         /* ---------------- primitive helpers ---------------- */
@@ -521,12 +401,28 @@ namespace LastRing.Unity
                 blaster.transform.localPosition +=
                     new Vector3(0f, -bb.center.y, tip - bb.max.z);
 
-                ModelLibrary.RecolourTwoTone(blaster,
-                    rarityTint
-                        ? Color.Lerp(new Color(0.18f, 0.19f, 0.21f),
-                            RarityAccent((Rarity)rarity), 0.65f)
-                        : new Color(0.16f, 0.17f, 0.19f),
-                    new Color(0.34f, 0.35f, 0.37f));
+                // The imported blaster is two-tone only, so the Locker's
+                // WEAPON FINISH has to drive those two tones directly —
+                // otherwise the finish swatches change nothing on the kit gun.
+                Color twoA, twoB;
+                if (rarityTint)
+                {
+                    twoA = Color.Lerp(new Color(0.18f, 0.19f, 0.21f),
+                        RarityAccent((Rarity)rarity), 0.65f);
+                    twoB = new Color(0.34f, 0.35f, 0.37f);
+                }
+                else if (finish >= 0)
+                {
+                    Skins.Weapon(finish, out var fBody, out var fMetal, out var fWood);
+                    twoA = fBody;
+                    twoB = Color.Lerp(fMetal, fWood, 0.35f);
+                }
+                else
+                {
+                    twoA = new Color(0.16f, 0.17f, 0.19f);
+                    twoB = new Color(0.34f, 0.35f, 0.37f);
+                }
+                ModelLibrary.RecolourTwoTone(blaster, twoA, twoB);
 
                 var sight = new GameObject("sight");
                 sight.transform.SetParent(gRoot.transform, false);
@@ -1014,10 +910,49 @@ namespace LastRing.Unity
             float ang = Mathf.Sin(_walkPhase) * 42f * swing;
             if (_legL != null) _legL.localRotation = Quaternion.Euler(ang, 0f, 0f);
             if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang, 0f, 0f);
-            if (_armL != null) _armL.localRotation = Quaternion.Euler(8f - ang * 0.55f, 0f, 0f);
-            if (_armR != null) _armR.localRotation = Quaternion.Euler(8f + ang * 0.55f, 0f, 0f);
 
-            if (_charBody) UpdateCharAnim(dt);
+            // Two-handed weapon hold. Weights ease so aim / sprint / reload
+            // never snap; remotes only get the sprint inference (they do not
+            // replicate aim state, but their gun still follows pitch).
+            float aimT = IsLocal ? AimPose : 0f;
+            float sprT = IsLocal ? SprintPose : Mathf.Clamp01((_speed - 4.2f) / 1.6f);
+            float relT = IsLocal ? ReloadPose : 0f;
+            float pk = 1f - Mathf.Exp(-12f * dt);
+            _poseAim = Mathf.Lerp(_poseAim, aimT, pk);
+            _poseSprint = Mathf.Lerp(_poseSprint, sprT, pk);
+            _poseReload = Mathf.Lerp(_poseReload, relT, pk);
+
+            float aim = _poseAim, spr = _poseSprint, rel = _poseReload;
+            // Right (trigger) arm: grip in front of the chest; aim raises
+            // it; sprint tucks it low; reload keeps the hand on the grip.
+            float rX = Mathf.Lerp(-38f, -78f, aim);
+            float rY = Mathf.Lerp(-8f, -5f, aim);
+            float rZ = Mathf.Lerp(-6f, -2f, aim);
+            float rE = Mathf.Lerp(-58f, -30f, aim);
+            rX = Mathf.Lerp(rX, -22f, spr);
+            rY = Mathf.Lerp(rY, -16f, spr);
+            rE = Mathf.Lerp(rE, -74f, spr);
+            rX = Mathf.Lerp(rX, -34f, rel);
+            rE = Mathf.Lerp(rE, -52f, rel);
+            // Left (support) arm: reaches across to the handguard; reload
+            // drops it toward the magazine.
+            float lX = Mathf.Lerp(-46f, -76f, aim);
+            float lY = Mathf.Lerp(10f, 4f, aim);
+            float lZ = Mathf.Lerp(62f, 56f, aim);
+            float lE = Mathf.Lerp(-52f, -32f, aim);
+            lX = Mathf.Lerp(lX, -30f, spr);
+            lZ = Mathf.Lerp(lZ, 70f, spr);
+            lE = Mathf.Lerp(lE, -66f, spr);
+            lX = Mathf.Lerp(lX, -18f, rel);
+            lZ = Mathf.Lerp(lZ, 22f, rel);
+            lE = Mathf.Lerp(lE, -86f, rel);
+
+            float swayAmt = 1f - Mathf.Clamp01(aim * 0.8f);
+            float armSwing = ang * 0.16f * swayAmt;
+            if (_armR != null) _armR.localRotation = Quaternion.Euler(rX - armSwing, rY, rZ);
+            if (_armL != null) _armL.localRotation = Quaternion.Euler(lX + armSwing, lY, lZ);
+            if (_elbowR != null) _elbowR.localRotation = Quaternion.Euler(rE, 0f, 0f);
+            if (_elbowL != null) _elbowL.localRotation = Quaternion.Euler(lE, 0f, 0f);
 
             // Idle bob for remote players so they don't look frozen.
             if (!IsLocal && !poseDown && _mesh != null)
