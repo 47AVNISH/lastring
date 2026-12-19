@@ -1948,19 +1948,51 @@ namespace LastRing.Unity
                 MakeDecal(PrimitiveType.Cube, "apron_line", new Vector3(sx, 0.03f, -15.1f),
                     new Vector3(25.4f, 0.02f, 0.28f), edgeCol, Quaternion.identity, 0.05f);
 
-                // Crosswalk bars on the approach, inside the junction square.
-                for (int i = -3; i <= 3; i++)
-                {
-                    MakeDecal(PrimitiveType.Cube, "crosswalk",
-                        new Vector3(i * 0.92f, 0.075f, s * 4.3f),
-                        new Vector3(0.5f, 0.02f, 3.2f),
-                        new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
-                    MakeDecal(PrimitiveType.Cube, "crosswalk",
-                        new Vector3(s * 4.3f, 0.075f, i * 0.92f),
-                        new Vector3(3.2f, 0.02f, 0.5f),
-                        new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
-                }
+                // Crosswalks: the kit's painted decal (atlas T_Street_Decals,
+                // cracks and wear included) laid on the approach, with the
+                // old flat white bars kept as the fallback when the kit or
+                // the atlas is missing. Visual only - no collision.
+                // Crossings sit just outside the centre building (the old
+                // 4.3 m position was hidden under its footprint), so the
+                // paint is actually seen on every approach.
+                float cw = s * 11.5f;
+                bool kitX = KitDecal("Downtown/Decal_Crosswalk",
+                    new Vector3(0f, 0f, cw), 0f,
+                    new Vector3(1.3f, 1f, 0.6f), 0.05f) != null;
+                bool kitZ = KitDecal("Downtown/Decal_Crosswalk",
+                    new Vector3(cw, 0f, 0f), 90f,
+                    new Vector3(1.3f, 1f, 0.6f), 0.05f) != null;
+                if (!kitX || !kitZ)
+                    for (int i = -3; i <= 3; i++)
+                    {
+                        if (!kitX)
+                            MakeDecal(PrimitiveType.Cube, "crosswalk",
+                                new Vector3(i * 0.92f, 0.075f, s * 11.3f),
+                                new Vector3(0.5f, 0.02f, 3.2f),
+                                new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
+                        if (!kitZ)
+                            MakeDecal(PrimitiveType.Cube, "crosswalk",
+                                new Vector3(s * 11.3f, 0.075f, i * 0.92f),
+                                new Vector3(3.2f, 0.02f, 0.5f),
+                                new Color(0.90f, 0.90f, 0.86f), Quaternion.identity, 0.05f);
+                    }
             }
+
+            // Lane arrows (kit decal, atlas T_Street_Decals): both lanes of
+            // every approach point toward the junction, so the eye is pulled
+            // into the fight. Still flat paint - no collision, no shadows.
+            foreach (float t in new[] { 15.5f, 28f })
+                foreach (int sd in new[] { -1, 1 })
+                    foreach (int lane in new[] { -1, 1 })
+                    {
+                        float lz = lane * 1.75f;
+                        KitDecal("Downtown/Decal_ArrowStraight",
+                            new Vector3(sd * t, 0f, lz), sd > 0 ? -90f : 90f,
+                            Vector3.one, 0.05f);
+                        KitDecal("Downtown/Decal_ArrowStraight",
+                            new Vector3(lz, 0f, sd * t), sd > 0 ? 180f : 0f,
+                            Vector3.one, 0.05f);
+                    }
 
             // Paving joints every 8 m: thin dark seams that break the big
             // concrete plane into city blocks. Decals only — no collision.
@@ -2022,6 +2054,68 @@ namespace LastRing.Unity
             m.mainTextureScale = new Vector2(tileX, tileZ);
             m.SetFloat("_Glossiness", 0.08f);
             go.GetComponent<Renderer>().sharedMaterial = m;
+        }
+
+        private static Material _streetDecalMat;
+
+        /// <summary>Shared transparent material for the kit's street-paint
+        /// decals (T_Street_Decals is RGBA with a transparent background, so
+        /// the Standard shader has to run in Fade mode or the quad would
+        /// paint a black rectangle over the road).</summary>
+        private static Material StreetDecalMat()
+        {
+            if (_streetDecalMat != null) return _streetDecalMat;
+            var tex = GroundAtlas("T_Street_Decals");
+            if (tex == null) return null;
+            var m = Fx.Std(Color.white);
+            m.name = "street_decals";
+            m.mainTexture = tex;
+            m.SetFloat("_Glossiness", 0.04f);
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Mode", 2f);                  // Standard: Fade
+            m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetInt("_ZWrite", 0);
+            m.DisableKeyword("_ALPHATEST_ON");
+            m.EnableKeyword("_ALPHABLEND_ON");
+            m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            m.renderQueue = 3000;
+            _streetDecalMat = m;
+            return m;
+        }
+
+        /// <summary>Instantiate a flat kit decal (crosswalk / arrow) at a
+        /// position and yaw, scaled freely, with its lowest vertex raised to
+        /// <paramref name="topY"/> so it sits just above the road paint.
+        /// Returns null (caller keeps its procedural fallback) when the model
+        /// or the atlas is missing.</summary>
+        private static GameObject KitDecal(string key, Vector3 pos, float yaw,
+            Vector3 scale, float topY)
+        {
+            var src = ModelLibrary.Get(key);
+            var mat = StreetDecalMat();
+            if (src == null || mat == null) return null;
+            var go = Object.Instantiate(src, _root);
+            go.name = "decal_" + key.Substring(key.LastIndexOf('/') + 1);
+            go.transform.position = pos;
+            go.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            go.transform.localScale = scale;
+            foreach (var c in go.GetComponentsInChildren<Collider>(true))
+                Object.Destroy(c);
+            bool lifted = false;
+            foreach (var r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                r.sharedMaterial = mat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                if (!lifted)
+                {
+                    lifted = true;
+                    go.transform.position += Vector3.up * (topY - r.bounds.min.y);
+                }
+            }
+            Dressing++;
+            return go;
         }
 
         /// <summary>Place a street prop, count it as dressing, and register a
