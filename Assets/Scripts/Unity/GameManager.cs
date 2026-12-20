@@ -307,11 +307,14 @@ namespace LastRing.Unity
             Discovery.StartListening();
 
             // Skybox-driven ambient: the sky colours every surface softly
-            // (PUBGM/CODM look) instead of a flat grey fill. 1.15 rather
+            // (PUBGM/CODM look) instead of a flat grey fill. 1.42 rather
             // than 1.0 keeps shadow-side surfaces legible without washing
-            // the sunlit ones out.
+            // the sunlit ones out — it is also how the operator stays
+            // visible when the sun is behind them: ambient is free (the
+            // base pass already computes it), where a second directional
+            // light costs a whole extra ForwardAdd pass over the scene.
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox;
-            RenderSettings.ambientIntensity = 1.15f;
+            RenderSettings.ambientIntensity = 1.42f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Exponential;
             RenderSettings.fogDensity = 0.0045f;
@@ -387,20 +390,16 @@ namespace LastRing.Unity
                 sun.transform.rotation = Quaternion.Euler(52f, -38f, 0f);
             }
 
-            // Camera fill — a soft, shadowless light that rides the camera so
-            // whatever faces the player is lit. The sun alone leaves the
-            // operator as a pure silhouette whenever it is behind them, which
-            // is most of a match; this is the fix for "I can't see my
-            // character". It casts no shadows, so the cost is one extra
-            // directional term per pixel.
-            var fillGo = new GameObject("FillLight");
-            fillGo.transform.SetParent(cam.transform, false);
-            fillGo.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
-            var fill = fillGo.AddComponent<Light>();
-            fill.type = LightType.Directional;
-            fill.intensity = Application.isMobilePlatform ? 0.30f : 0.34f;
-            fill.color = new Color(0.80f, 0.87f, 1f);   // cool sky bounce
-            fill.shadows = LightShadows.None;
+            // NO second directional light here. A camera fill light was
+            // added for the silhouette problem and removed after it cost
+            // the frame rate: in the built-in forward renderer every extra
+            // per-pixel light means one more additive pass over all
+            // geometry — the whole scene drawn twice per frame — which
+            // dropped the phone from ~120 fps to 40-60. The shadow side is
+            // covered by the raised ambient above plus the emissive team
+            // accents on the operator, neither of which costs a pass.
+            // If the silhouette ever needs fixing again, do it in ambient
+            // or in the character's material, never with a second light.
         }
 
         private void OnDestroy()
