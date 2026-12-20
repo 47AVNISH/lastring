@@ -13,6 +13,7 @@ namespace LastRing.Core
         public float Yaw;               // facing, degrees
         public float Pitch;             // look pitch, degrees
         public bool Moving;             // locomotion flag from client
+        public bool Aiming;             // ADS flag from client (visual pose only)
         public float Hp = Rules.PlayerMaxHp;
         public bool Alive = true;
 

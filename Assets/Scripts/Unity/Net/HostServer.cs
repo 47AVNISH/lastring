@@ -342,7 +342,7 @@ namespace LastRing.Unity.Net
                 case Msg.ClientState:
                     Proto.ReadClientState(p, out float x, out float y, out float z,
                         out float yaw, out float pitch, out bool grounded, out bool moving,
-                        out byte slot);
+                        out byte slot, out bool aiming);
                     // A rider's position is derived from the hull each sim
                     // step — only their free-look comes from the wire.
                     if (!c.Ps.InVehicle)
@@ -351,6 +351,7 @@ namespace LastRing.Unity.Net
                         c.Ps.Grounded = grounded; c.Ps.Moving = moving;
                     }
                     c.Ps.Yaw = yaw; c.Ps.Pitch = pitch;
+                    c.Ps.Aiming = aiming;
                     if (slot != c.Ps.ActiveSlot) Sim.SwitchSlot(c.Ps, slot);
                     break;
 
@@ -629,6 +630,7 @@ namespace LastRing.Unity.Net
                     if (p.Moving) flags |= 4;
                     if (p.SpawnProtect > 0f) flags |= 8;
                     if (p.Downed) flags |= 16;
+                    if (p.Aiming) flags |= 32;   // ADS -> remote aim pose
                     list.Add(new Proto.SnapPlayer
                     {
                         Id = p.Id,

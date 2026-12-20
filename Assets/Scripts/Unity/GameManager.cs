@@ -1551,6 +1551,7 @@ namespace LastRing.Unity
                 }
                 ps.Yaw = Local.Yaw;
                 ps.Pitch = Local.Pitch;
+                ps.Aiming = Local.Aiming;
                 // DBNO pose for the host's own body (the host never gets a
                 // snapshot of itself — the sim state is the truth).
                 if (Local.Visual != null) Local.Visual.Downed = ps.Downed;
@@ -1605,6 +1606,7 @@ namespace LastRing.Unity
                 v.transform.rotation = Quaternion.Euler(0f, p.Yaw, 0f);
                 if (v.GunPivot != null)
                     v.GunPivot.localRotation = Quaternion.Euler(p.Pitch, 0f, 0f);
+                v.AimPose = p.Aiming ? 1f : 0f;
             }
             else if (v.Alive)
             {
@@ -1735,7 +1737,8 @@ namespace LastRing.Unity
                 _stateAcc = 0f;
                 net.Send(Proto.ClientState(
                     Local.transform.position.x, Local.transform.position.y, Local.transform.position.z,
-                    Local.Yaw, Local.Pitch, Local.Grounded, Local.Moving, Local.DisplaySlot));
+                    Local.Yaw, Local.Pitch, Local.Grounded, Local.Moving, Local.DisplaySlot,
+                    Local.Aiming));
             }
 
             // Keep-alive ping.
@@ -1965,6 +1968,7 @@ namespace LastRing.Unity
                 {
                     if (!v.Alive) v.Alive = true;
                     v.QueueSnapshot(sp.X, sp.Y, sp.Z, sp.Yaw, sp.Pitch);
+                    v.AimPose = (sp.Flags & 32) != 0 ? 1f : 0f;
                 }
                 else if (v.Alive)
                 {

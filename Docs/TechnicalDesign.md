@@ -359,6 +359,8 @@ Hit geometry is **Unity-side** (the client's raycast). The sim only receives an 
 
 Events (`Event` message, sub-type 1-27) are one-shot notifications: `Damaged`, `Killed`, `Respawned`, `MatchStarted`, `MatchEnded`, `ZoneUpdate`, `PickupTaken`, `SlotSwitched`, `Reloaded`, `Countdown`, `StateChanged`, `Fired`, `GrenadeThrown`, `GrenadeExploded`, `MedkitStarted`, `ArmorBroke`, `Downed`, `Revived`, `ReviveState`, `VehicleEnter`, `VehicleExit`, `VehicleDestroyed`, `AirdropSpawned`, `AirdropLanded`, `ItemBought`, `AbilityUsed`, `StreakUsed`.
 
+`ClientState` carries a flag byte of its own: `1 grounded · 2 moving · 4 aiming (ADS)`. The aim bit is presentation only — the host mirrors it into snapshot flag `32` so other players raise their weapon when you do. Flag bits never bump `ProtocolVersion` (an old build simply reads the extra bits as 0).
+
 ### 5.4 Snapshot layout (v11)
 
 Written at 20 Hz by `HostServer.WriteSnapshot`, read by `ClientNet`/`GameManager`:
@@ -369,7 +371,7 @@ u8   state (GameState)
 u8   playerCount
   per player:
     i32 id, f32 x, y, z, yaw, pitch, f32 hp,
-    u8 flags (1 alive · 2 grounded · 4 moving · 8 protected · 16 downed),
+    u8 flags (1 alive · 2 grounded · 4 moving · 8 protected · 16 downed · 32 aiming),
     u8 weaponId, i32 ammo, f32 fireCooldown, i32 respawnInt,
     u8 activeSlot,
     gun1 { u8 base, u8 rarity, u8 attachments, i32 mag, i32 reserve },

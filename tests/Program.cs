@@ -231,17 +231,19 @@ namespace LastRing.Tests
 
         private static void TestProtoClientState()
         {
-            var bytes = Proto.ClientState(1.5f, 0f, -20.25f, 45f, -10f, true, false, 1);
+            var bytes = Proto.ClientState(1.5f, 0f, -20.25f, 45f, -10f, true, false, 1, true);
             var (type, payload) = OneMessage(bytes);
             AssertEq(Msg.ClientState, type, "type");
             Proto.ReadClientState(payload, out float x, out float y, out float z,
-                out float yaw, out float pitch, out bool grounded, out bool moving, out byte slot);
+                out float yaw, out float pitch, out bool grounded, out bool moving,
+                out byte slot, out bool aiming);
             AssertNear(1.5f, x, 1e-6f, "x");
             AssertNear(0f, y, 1e-6f, "y");
             AssertNear(-20.25f, z, 1e-6f, "z");
             AssertNear(45f, yaw, 1e-6f, "yaw");
             AssertNear(-10f, pitch, 1e-6f, "pitch");
             Assert(grounded && !moving, "flags");
+            Assert(aiming, "aiming flag");
             AssertEq((byte)1, slot, "active slot");
         }
 
@@ -291,7 +293,7 @@ namespace LastRing.Tests
             var players = new List<Proto.SnapPlayer>
             {
                 new Proto.SnapPlayer { Id = 1, X = 1f, Y = 0f, Z = 2f, Yaw = 90f, Pitch = 5f,
-                    Hp = 87.5f, Flags = 0b00001111, Weapon = WeaponId.Rifle, Ammo = 25,
+                    Hp = 87.5f, Flags = 0b00101111, Weapon = WeaponId.Rifle, Ammo = 25,
                     FireCooldown = 0.05f, RespawnInt = -1,
                     ActiveSlot = 0, Gun1Base = WeaponId.Rifle, Gun1Mag = 25, Gun1Res = 65,
                     Class = (byte)PlayerClass.Scout, AbilityCd = 12.5f, AbilityT = 3.25f,
@@ -322,7 +324,7 @@ namespace LastRing.Tests
             AssertEq(GameState.Playing, st, "state");
             AssertEq(2, back.Count, "count");
             AssertNear(87.5f, back[0].Hp, 1e-6f, "hp");
-            AssertEq(0b00001111, back[0].Flags, "flags");
+            AssertEq(0b00101111, back[0].Flags, "flags");   // bit 32 = aiming
             AssertEq(WeaponId.Rifle, back[0].Weapon, "weapon");
             AssertEq(3, back[1].RespawnInt, "respawn");
             AssertEq(-1, back[0].RespawnInt, "alive marker");

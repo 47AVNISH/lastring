@@ -341,6 +341,24 @@ namespace LastRing.Core
             float diff = DeltaAngle(P.Yaw, want);
             float turn = 260f * dt;
             P.Yaw = Normalize(P.Yaw + Clamp(diff, -turn, turn));
+
+            // Weapon pose for other players: raise the gun while a target is
+            // in sight and tilt it at them. Purely visual — the shot gate in
+            // TryFire is untouched — but it makes a bot read as aiming at
+            // you instead of staring level with the gun flat.
+            P.Aiming = _target != null;
+            float wantPitch = 0f;
+            if (_target != null)
+            {
+                float dx = _target.X - P.X, dz = _target.Z - P.Z;
+                float dy = (_target.Y + 1.35f) - (P.Y + 1.45f);
+                float len = MathF.Sqrt(dx * dx + dz * dz);
+                if (len > 0.5f)
+                    wantPitch = Clamp(-MathF.Atan2(dy, len) * (180f / MathF.PI),
+                        -70f, 55f);
+            }
+            float pDiff = Clamp(wantPitch - P.Pitch, -300f * dt, 300f * dt);
+            P.Pitch += pDiff;
         }
 
         private bool TryFire(float dt, out Shot shot)

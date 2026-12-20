@@ -43,7 +43,8 @@ namespace LastRing.Unity
         public Vector3 SightLocal = new Vector3(0f, 0.1f, 0.3f);
 
         private Transform _mesh;           // container — whole soldier hides while dead
-        private Transform _legL, _legR, _armL, _armR, _elbowL, _elbowR;
+        private Transform _legL, _legR, _kneeL, _kneeR,
+            _armL, _armR, _elbowL, _elbowR;
 
         // Pose weights for the two-handed hold. GameManager writes the local
         // player's weights from the same blends that move GunPivot; remotes
@@ -60,6 +61,8 @@ namespace LastRing.Unity
         private readonly List<Renderer> _flashRends = new List<Renderer>();
         private readonly List<Color> _flashBase = new List<Color>();
         private float _hitFlash;
+        private float _flinch;          // hit-reaction lean-back, 1 -> 0
+        private float _deathT;          // seconds since a remote body died
 
         // Walk cycle + idle bob.
         private Vector3 _lastPos;
@@ -177,19 +180,23 @@ namespace LastRing.Unity
             AddCube(_mesh, "nvg", new Vector3(0.11f, 1.80f, 0.10f),
                 new Vector3(0.075f, 0.07f, 0.13f), dark);
 
-            // ---- legs: one piece each (the walk cycle swings at the hip),
-            // with boots, cuffs, knee pads and a thigh holster/pouch.
+            // ---- legs: hip -> knee -> boot (the walk cycle swings at the
+            // hip and bends the knee), with thigh gear up top.
             _legL = AddLimb(_mesh, "legL", new Vector3(-0.135f, 0.94f, 0f),
-                new Vector3(0.205f, 0.92f, 0.23f), pants, -0.46f);
+                new Vector3(0.205f, 0.44f, 0.23f), pants, -0.22f);
             _legR = AddLimb(_mesh, "legR", new Vector3(0.135f, 0.94f, 0f),
-                new Vector3(0.205f, 0.92f, 0.23f), pants, -0.46f);
-            foreach (var leg in new[] { _legL, _legR })
+                new Vector3(0.205f, 0.44f, 0.23f), pants, -0.22f);
+            _kneeL = AddLimb(_legL, "kneeL", new Vector3(0f, -0.44f, 0f),
+                new Vector3(0.205f, 0.48f, 0.23f), pants, -0.24f);
+            _kneeR = AddLimb(_legR, "kneeR", new Vector3(0f, -0.44f, 0f),
+                new Vector3(0.205f, 0.48f, 0.23f), pants, -0.24f);
+            foreach (var knee in new[] { _kneeL, _kneeR })
             {
-                AddCube(leg, "boot", new Vector3(0f, -0.915f, 0.045f),
+                AddCube(knee, "boot", new Vector3(0f, -0.475f, 0.045f),
                     new Vector3(0.22f, 0.13f, 0.31f), dark);
-                AddCube(leg, "bootCuff", new Vector3(0f, -0.80f, 0f),
+                AddCube(knee, "bootCuff", new Vector3(0f, -0.36f, 0f),
                     new Vector3(0.225f, 0.10f, 0.24f), gear);
-                AddCube(leg, "kneePad", new Vector3(0f, -0.46f, 0.12f),
+                AddCube(knee, "kneePad", new Vector3(0f, -0.02f, 0.12f),
                     new Vector3(0.175f, 0.15f, 0.06f), teamDark);
             }
             AddCube(_legR, "holster", new Vector3(0.115f, -0.26f, 0.01f),
@@ -847,13 +854,19 @@ namespace LastRing.Unity
         {
             float dt = Time.deltaTime;
 
+            // Dead: the local corpse hides at once (its camera stays put);
+            // a remote body falls, holds a beat, then sinks through the floor.
             if (!Alive && !IsLocal)
             {
-                // Sink the body while dead (remote only — the local corpse is
-                // just hidden, its camera stays put).
-                Vector3 p = transform.position;
-                transform.position = new Vector3(p.x, Mathf.Lerp(p.y, -1.6f, dt * 4f), p.z);
+                _deathT += dt;
+                if (_deathT > 0.45f)
+                {
+                    Vector3 p = transform.position;
+                    transform.position = new Vector3(p.x,
+                        Mathf.Lerp(p.y, -1.6f, dt * 4f), p.z);
+                }
             }
+            else _deathT = 0f;
 
             // Motion sample first (always) so respawns don't spike the walk.
             Vector3 delta = transform.position - _lastPos;
@@ -891,15 +904,33 @@ namespace LastRing.Unity
                 }
             }
 
+            // Hit flinch: the body jerks back for a beat so a landed shot
+            // reads on the target, not just in the hit marker.
+            if (_flinch > 0f) _flinch -= dt * 6f;
+
             if (_mesh == null) return;
-            _mesh.gameObject.SetActive(Alive);
-            if (!Alive) return;
+            // A remote corpse stays up for the fall, then hides while the
+            // root finishes sinking (the local body hides immediately).
+            bool corpse = Alive || (!IsLocal && _deathT < 1.4f);
+            _mesh.gameObject.SetActive(corpse);
+            if (!corpse) return;
+            if (!Alive)
+            {
+                // Collapse onto the back — an exponential settle works from
+                // standing or straight out of the DBNO tip-over.
+                _mesh.localRotation = Quaternion.Slerp(_mesh.localRotation,
+                    Quaternion.Euler(-88f, 0f, 0f), 1f - Mathf.Exp(-9f * dt));
+                return;
+            }
 
             // DBNO pose: tip over onto the back while downed (Slerp so the
-            // collapse reads as an animation, not a snap).
+            // collapse reads as an animation, not a snap). The hit flinch is
+            // folded into the same target so the two can't fight each other.
             bool poseDown = Downed;
             Quaternion want = poseDown ? Quaternion.Euler(-82f, 0f, 0f)
                                        : Quaternion.identity;
+            if (_flinch > 0f)
+                want *= Quaternion.Euler(-9f * Mathf.Clamp01(_flinch), 0f, 0f);
             _mesh.localRotation = Quaternion.Slerp(_mesh.localRotation, want,
                 Mathf.Clamp01(dt * 10f));
 
@@ -910,11 +941,19 @@ namespace LastRing.Unity
             float ang = Mathf.Sin(_walkPhase) * 42f * swing;
             if (_legL != null) _legL.localRotation = Quaternion.Euler(ang, 0f, 0f);
             if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang, 0f, 0f);
+            // Knees bend backward only: locked through mid-stance, a deep
+            // flex at mid-swing so the boot never scuffs, a little give at
+            // heel strike and toe-off. The right knee runs a half-phase
+            // behind the left so each leg bends on ITS forward swing.
+            float kneeL = Mathf.Max(0f, 10f - 55f * Mathf.Cos(_walkPhase)) * swing;
+            float kneeR = Mathf.Max(0f, 10f + 55f * Mathf.Cos(_walkPhase)) * swing;
+            if (_kneeL != null) _kneeL.localRotation = Quaternion.Euler(kneeL, 0f, 0f);
+            if (_kneeR != null) _kneeR.localRotation = Quaternion.Euler(kneeR, 0f, 0f);
 
             // Two-handed weapon hold. Weights ease so aim / sprint / reload
-            // never snap; remotes only get the sprint inference (they do not
-            // replicate aim state, but their gun still follows pitch).
-            float aimT = IsLocal ? AimPose : 0f;
+            // never snap; remotes take ADS from the snapshot flag (32) and
+            // infer sprint from speed (their gun follows pitch either way).
+            float aimT = AimPose;
             float sprT = IsLocal ? SprintPose : Mathf.Clamp01((_speed - 4.2f) / 1.6f);
             float relT = IsLocal ? ReloadPose : 0f;
             float pk = 1f - Mathf.Exp(-12f * dt);
@@ -963,7 +1002,11 @@ namespace LastRing.Unity
             }
         }
 
-        public void FlashDamage() => _hitFlash = 1f;
+        public void FlashDamage()
+        {
+            _hitFlash = 1f;
+            _flinch = 1f;   // body jerks back — the shot reads on the target
+        }
 
         public void ResetVisual(float x, float y, float z, float yaw)
         {
@@ -973,6 +1016,8 @@ namespace LastRing.Unity
             Downed = false;
             BleedPct = 0;
             RevivePct = 0;
+            _flinch = 0f;
+            _deathT = 0f;
             Teleport(x, y, z, yaw);
             transform.position = new Vector3(x, y, z);
         }

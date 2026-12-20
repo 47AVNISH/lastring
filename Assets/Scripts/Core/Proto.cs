@@ -219,7 +219,7 @@ namespace LastRing.Core
         /* ---------------- ClientState ---------------- */
 
         public static byte[] ClientState(float x, float y, float z, float yaw,
-            float pitch, bool grounded, bool moving, byte activeSlot)
+            float pitch, bool grounded, bool moving, byte activeSlot, bool aiming)
         {
             var w = new ByteWriter();
             w.F32(x); w.F32(y); w.F32(z);
@@ -227,6 +227,7 @@ namespace LastRing.Core
             byte flags = 0;
             if (grounded) flags |= 1;
             if (moving) flags |= 2;
+            if (aiming) flags |= 4;      // ADS: mirrored to snapshots as 32
             w.U8(flags);
             w.U8(activeSlot);
             return Frame(Msg.ClientState, w);
@@ -234,7 +235,7 @@ namespace LastRing.Core
 
         public static void ReadClientState(byte[] p, out float x, out float y, out float z,
             out float yaw, out float pitch, out bool grounded, out bool moving,
-            out byte activeSlot)
+            out byte activeSlot, out bool aiming)
         {
             var r = new ByteReader(p);
             x = r.F32(); y = r.F32(); z = r.F32();
@@ -242,6 +243,7 @@ namespace LastRing.Core
             byte flags = r.U8();
             grounded = (flags & 1) != 0;
             moving = (flags & 2) != 0;
+            aiming = (flags & 4) != 0;
             activeSlot = r.U8();
         }
 
