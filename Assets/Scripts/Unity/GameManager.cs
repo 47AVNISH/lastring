@@ -665,7 +665,7 @@ namespace LastRing.Unity
         /// <summary>Diag format revision — stamped into every log line and
         /// the overlay, so a log file always identifies the build that wrote
         /// it (old builds have no `rev=` field at all).</summary>
-        private const string DiagRev = "r12"; // v1.21: operator pass (two-hand hold, poses, locker turntable)
+        private const string DiagRev = "r13"; // v1.22: online play via relay + street dressing v2
 
         /// <summary>Diag: WorldBuilder.Build exception message ("" = clean).
         /// A thrown build leaves a partial arena AND skips the collider

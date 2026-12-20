@@ -88,6 +88,26 @@ flashes; buildings keep their window frames, awnings, balconies, parapets and
 roof machinery. Cars lean into turns and darken as their hull takes damage. See
 `Docs/CREDITS.md` for asset provenance.
 
+## Play over the internet (relay)
+
+Same WiFi? Skip this section - LAN discovery needs no server at all. Across
+different networks, run the tiny byte relay once on any always-on PC or VPS.
+It only forwards bytes; the hosting player's game is still the server:
+
+```
+cd relay
+dotnet publish -c Release -o out
+out/LastRingRelay.exe 47779          # Windows
+dotnet out/LastRingRelay.dll 47779   # Linux / macOS
+```
+
+Open inbound **TCP 47779** on that machine - that is the only port anyone
+ever touches, and no player needs router port forwarding (all connections
+are outbound). In the game: **ONLINE PLAY** -> type `relayhost:47779` ->
+**HOST ONLINE** -> share the 4-letter code on the lobby screen; friends
+enter the same address plus that code -> **JOIN ONLINE**. The address and
+last code are remembered. See `relay/README.md` for the wire protocol.
+
 ## Game modes
 
 * **Battle Royale** - the full loop: loot, buy stations, vehicles, airdrops,

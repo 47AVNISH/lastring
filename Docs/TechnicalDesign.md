@@ -49,14 +49,14 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.21)
+## 2. Current build status (v1.22)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.21` |
-| Android `versionCode` | `22` |
-| Diag revision | `r12` |
+| `bundleVersion` | `1.22` |
+| Android `versionCode` | `23` |
+| Diag revision | `r13` |
 | Protocol | `11` (v11 adds loadout/streak fields + UAV timers) |
 | APK | `Builds/Android/LastRing.apk` (~24.1 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
@@ -77,6 +77,14 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - Gun Game: 6-step ladder, pistol kill ends the match, tier persists through death.
 - Touch controls, gamepad-free desktop controls, gyro aim, ADS with per-weapon reticles, FPP/TPP toggle, settings, locker/skins, HUD customiser, pause, results/scoreboard.
 - **Loadouts & killstreaks (v1.20):** a menu loadout picks the spawn primary (rifle/SMG/shotgun/DMR/sniper; Gun Game ignores it) and three scorestreaks (UAV 3 kills, supply 5, airstrike 7) reset on death and are called from the HUD or keys 6–8.
+- **Online play (v1.22):** the menu's `ONLINE PLAY` sheet hosts or joins a
+  match through a self-hosted byte relay (`relay/`, one inbound TCP port,
+  default 47779) with a 4-letter room code. The relay only forwards bytes -
+  the hosting player's game is still authoritative and the wire protocol is
+  unchanged; same-WiFi LAN play needs no relay at all.
+- **Street dressing v2 (v1.22):** the kit's painted crosswalk and lane-arrow
+  decals (atlas `T_Street_Decals`, wear and cracks included) on every
+  junction approach, with the old procedural bars kept as fallback.
 - **Operator pass (v1.21):** the primitive soldier is the game's character style — two-segment arms in a shared two-handed gun hold (hip / ADS / sprint / reload blends), brighter team stripes (helmet band, chest stripe, armband), thigh holster/pouch, balaclava + goggles, and a live rotating **Locker turntable** rendered from the real `PlayerVisual`. The imported Grab3D bodies were removed.
 - **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
 - **In-game map maker**: per-arena 2 m grid, eight-piece palette (incl. a walk-through doorway and a thin pillar), tap/drag placement, undo/redo per stroke, clipboard share codes (`COPY`/`IMPORT`), 240-piece budget, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
@@ -456,6 +464,31 @@ ticking (and reconnecting) while the host window has focus. The diag log now
 falls back to `lastring_diag_<ticks>.log` when a second instance owns the
 usual name, and writes `NOTE` lines for join/welcome/drop/reconnect/refusal —
 LAN bugs are almost always "who dropped whom, and when".
+
+### 5.8 Online play via relay (v1.22)
+
+Same game protocol, different transport. `RelayLink.cs` multiplexes many
+clients over **one outbound TCP connection to a relay** (`relay/`, default
+port **47779**) instead of the host listening on 47777:
+
+- Handshake is two ASCII lines: `LR1 HOST <CODE> <NAME>` / `LR1 JOIN <CODE>`,
+  answered `OK` or `ERR <reason>`.
+- Afterwards the host speaks framed multiplexed bytes -
+  `[u8 type][i32 channel][i32 len][payload]` with `OPEN`=1, `CLOSE`=2,
+  `DATA`=3, `KICK`=4 - while a joiner just sends raw game bytes (the relay
+  wraps/unwraps them). Constants live in `RelayProtocol`.
+- The relay **never parses game messages** and runs no simulation: the host
+  stays authoritative, `Proto`/`MatchSim` are untouched, and `Rules.ProtocolVersion`
+  stays 11. A missing relay or a bad code fails before the lobby with a
+  status line, never mid-match.
+- `HostServer.StartRelay` hands the read thread's channels to the same
+  `Client`/`TcpConn` pipeline as a direct connection; `ClientNet.ConnectRelay`
+  ends in an ordinary `TcpConn`, so everything above the socket (Hello,
+  Welcome, snapshots, reconnect) is identical for LAN and online clients.
+- UI: `HUD.DrawOnline` (relay address + `HOST ONLINE` / code + `JOIN ONLINE`),
+  persisted in `set.relay` / `set.joincode`; the host lobby shows
+  `HOSTING ONLINE - CODE XXXX`. `runInBackground` keeps the other window
+  ticking during two-window tests.
 
 ## 6. Presentation layer (`Assets/Scripts/Unity`)
 
@@ -1001,9 +1034,9 @@ the newcomer writes `lastring_diag_<ticks>.log` beside it instead of going
 silent.
 
 ```
-# rev=r12 v1.21 cols=612 phys=0 err=none
+# rev=r13 v1.22 cols=612 phys=0 err=none
 # scr=1920x1080 sa=0,0,1920,1080 sc=1.50 g=1280x720 so=0,0 touch=0 gyro=0 gyros=False gy=0 inv=False gyr=0/0 mode=3 map=2 fps=60 hz=60 hudc=1 huds=1
-12.3 rev=r10 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 rc=0.0 dp=15 bl=12 ml=4 lv=3 xp=164 ping=-1 bs=0 bt=2 x=-42.1 z=-2.9 Host Playing
+12.3 rev=r13 y=0.08 vy=-2.3 g=1 sg=1 pr=1 hy=0.00 far=1 fh=0.00 raw=1 en=1 pz=0 fpp=1 mm=3 map=2 dm=0-0 gt=0 rc=0.0 dp=15 bl=12 ml=4 lv=3 xp=164 ping=-1 bs=0 bt=2 x=-42.1 z=-2.9 Host Playing
 ```
 
 - `rev` → build fingerprint. **Always ask for this line, not "which build".**
