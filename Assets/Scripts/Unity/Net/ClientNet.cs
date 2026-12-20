@@ -54,6 +54,48 @@ namespace LastRing.Unity.Net
             thread.Start();
         }
 
+        /// <summary>Online mode: connect to the relay server and join the
+        /// room with <paramref name="code"/>. After the OK line the relay
+        /// becomes a raw byte pipe to the host, so the rest of the client is
+        /// identical to a direct LAN connection.</summary>
+        public void ConnectRelay(string host, int port, string code, Action<string> onFail)
+        {
+            _connecting = true;
+            ConnectStartedAt = Time.time;
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    var tcp = new TcpClient { NoDelay = true };
+                    var ar = tcp.BeginConnect(host, port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(4)))
+                        throw new TimeoutException("relay connect timeout");
+                    tcp.EndConnect(ar);
+                    var stream = tcp.GetStream();
+                    stream.ReadTimeout = 5000;
+                    stream.WriteTimeout = 5000;
+                    RelayProtocol.WriteLine(stream, "LR1 JOIN " + code.ToUpperInvariant());
+                    string resp = RelayProtocol.ReadLine(stream, 200);
+                    stream.ReadTimeout = Timeout.Infinite;
+                    stream.WriteTimeout = Timeout.Infinite;
+                    if (resp != "OK")
+                    {
+                        try { tcp.Close(); } catch { }
+                        throw new Exception(string.IsNullOrEmpty(resp) ? "relay closed" : resp);
+                    }
+                    Conn = new TcpConn(tcp);
+                    Connected = true;
+                    _connecting = false;
+                }
+                catch (Exception e)
+                {
+                    _connecting = false;
+                    onFail?.Invoke(e.Message);
+                }
+            }) { IsBackground = true, Name = "relay-connect" };
+            thread.Start();
+        }
+
         public bool Connecting => _connecting;
 
         /// <summary>Drain the inbox on the main thread.</summary>

@@ -20,6 +20,20 @@ namespace LastRing.Unity
         public AppMode Mode = AppMode.Menu;
         public string Status = "";
         public string ManualIp = "";
+
+        // Online play through the relay server (v1.22). The host still runs
+        // the authoritative sim; the relay only forwards bytes so nobody has
+        // to open a router port. LAN play (discovery / join by IP) is untouched.
+        public string RelayAddr = "";     // "host:port", default port 47779
+        public string JoinCode = "";      // room code typed by a joiner
+        public bool OnlineHost;
+        public string OnlineCode = "";    // room code the host registered
+        private bool _joinViaRelay;
+        private string _relayJoinHost = "";
+        private int _relayJoinPort = LastRing.Unity.Net.RelayProtocol.DefaultPort;
+        private string _relayJoinCode = "";
+        private string _relayHostH = "";
+        private int _relayPortH = LastRing.Unity.Net.RelayProtocol.DefaultPort;
         public string PlayerName;
         public bool Paused;
 
@@ -287,6 +301,8 @@ namespace LastRing.Unity
 
             SetupCameraAndLight();
             Settings.Load();          // user options override the rig defaults
+            RelayAddr = PlayerPrefs.GetString("set.relay", "");
+            JoinCode = PlayerPrefs.GetString("set.joincode", "");
             ZoneRenderer.Create(transform);
             Discovery.StartListening();
 
@@ -1021,7 +1037,19 @@ namespace LastRing.Unity
             _simAcc = 0f;
             Solo = solo;
             Server = new HostServer(Sim);
-            Server.Start();
+            if (OnlineHost)
+            {
+                if (!Server.StartRelay(_relayHostH, _relayPortH, OnlineCode, out string rerr))
+                {
+                    OnlineHost = false;
+                    OnlineCode = "";
+                    Server = null;
+                    BackToMenu();
+                    Status = "Relay failed: " + rerr;
+                    return;
+                }
+            }
+            else Server.Start();
             WireHostEvents();
 
             var ps = Server.AddLocalPlayer(PlayerName);
@@ -1068,11 +1096,93 @@ namespace LastRing.Unity
                 State = GameState.Countdown;
                 StateTimer = Sim.StateTimer;
             }
-            else
+            else if (!OnlineHost)
             {
                 Discovery.StartBeacon(PlayerName, () => HostPlayerCount);
             }
             Sfx.Play("click");
+        }
+
+        /// <summary>Parse a relay address ("host" or "host:port").</summary>
+        private static bool ParseRelay(string addr, out string host, out int port)
+        {
+            host = "";
+            port = LastRing.Unity.Net.RelayProtocol.DefaultPort;
+            if (string.IsNullOrWhiteSpace(addr)) return false;
+            addr = addr.Trim();
+            if (addr.StartsWith("tcp://")) addr = addr.Substring(6);
+            int c = addr.LastIndexOf(':');
+            if (c > 0 && c < addr.Length - 1)
+            {
+                host = addr.Substring(0, c).Trim();
+                if (!int.TryParse(addr.Substring(c + 1), out port))
+                    port = LastRing.Unity.Net.RelayProtocol.DefaultPort;
+            }
+            else host = addr;
+            return host.Length > 0 && port > 0 && port < 65536;
+        }
+
+        private static string NewRelayCode()
+        {
+            const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            var sb = new System.Text.StringBuilder(6);
+            for (int i = 0; i < 4; i++)
+                sb.Append(chars[UnityEngine.Random.Range(0, chars.Length)]);
+            return sb.ToString();
+        }
+
+        /// <summary>Host online: register this match on the relay with a fresh
+        /// room code, then enter the normal host lobby.</summary>
+        public void HostOnline()
+        {
+            if (!ParseRelay(RelayAddr, out string rh, out int rp))
+            {
+                Status = "Enter a relay address first (host:port)";
+                return;
+            }
+            RelayAddr = rh + ":" + rp;
+            PlayerPrefs.SetString("set.relay", RelayAddr);
+            PlayerPrefs.Save();
+            _relayHostH = rh;
+            _relayPortH = rp;
+            OnlineHost = true;
+            OnlineCode = NewRelayCode();
+            HostGame(false);
+            if (OnlineHost)
+            {
+                PlayerPrefs.SetString("lobby.lastcode", OnlineCode);
+                PlayerPrefs.Save();
+                DiagNote("relay host " + RelayAddr + " code " + OnlineCode);
+            }
+        }
+
+        /// <summary>Join online: connect to the relay and ask for the host's
+        /// room code. The relay then becomes a byte pipe to the host.</summary>
+        public void JoinOnline()
+        {
+            if (!ParseRelay(RelayAddr, out string rh, out int rp))
+            {
+                Status = "Enter a relay address first (host:port)";
+                return;
+            }
+            string code = (JoinCode ?? "").Trim().ToUpperInvariant();
+            if (code.Length < 3)
+            {
+                Status = "Enter the host's room code";
+                return;
+            }
+            RelayAddr = rh + ":" + rp;
+            JoinCode = code;
+            PlayerPrefs.SetString("set.relay", RelayAddr);
+            PlayerPrefs.SetString("set.joincode", code);
+            PlayerPrefs.Save();
+            _joinViaRelay = true;
+            _relayJoinHost = rh;
+            _relayJoinPort = rp;
+            _relayJoinCode = code;
+            _fatalError = false;
+            _reconnectLeft = 3;
+            BeginJoin(rh);
         }
 
         /// <summary>Solo practice fills both sides with host-driven bots:
@@ -1223,6 +1333,7 @@ namespace LastRing.Unity
 
         public void JoinGame(string address)
         {
+            _joinViaRelay = false;
             _fatalError = false;
             _reconnectLeft = 3;      // fresh budget for a fresh join
             BeginJoin(address);
@@ -1235,17 +1346,23 @@ namespace LastRing.Unity
             Net?.Close();
             PingMs = -1;
             _pingSentAt = -1f;
-            Status = "Connecting to " + address + " ...";
+            Status = _joinViaRelay
+                ? "Connecting via relay " + _relayJoinHost + " ..."
+                : "Connecting to " + address + " ...";
             Mode = AppMode.Client;
             State = GameState.Lobby;
             var net = new ClientNet();
             Net = net;
-            net.Connect(address, Rules.TcpPort, err =>
+            Action<string> onFail = err =>
             {
                 if (Status.StartsWith("Connecting")) Status = "Join failed: " + err;
                 DiagNote("connect failed: " + err);
                 _joinFailed = true;
-            });
+            };
+            if (_joinViaRelay)
+                net.ConnectRelay(_relayJoinHost, _relayJoinPort, _relayJoinCode, onFail);
+            else
+                net.Connect(address, Rules.TcpPort, onFail);
             Sfx.Play("click");
         }
 
@@ -1287,6 +1404,9 @@ namespace LastRing.Unity
             _reconnectLeft = 0;
             _hostAddress = "";
             _fatalError = false;
+            OnlineHost = false;
+            OnlineCode = "";
+            _joinViaRelay = false;
             Bots = null;
             Discovery.StopBeacon();
 

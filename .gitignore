@@ -52,3 +52,8 @@ character skins/
 # OS
 .DS_Store
 Thumbs.db
+
+# Relay build output
+relay/bin/
+relay/obj/
+

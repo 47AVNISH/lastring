@@ -15,6 +15,8 @@ namespace LastRing.Unity.Net
     {
         private readonly TcpClient _client;
         private readonly NetworkStream _stream;
+        private readonly Action<byte[]> _relaySend;   // non-null on a relay channel
+        private readonly Action _relayClose;
         private readonly object _writeLock = new object();
         public volatile bool Alive = true;
 
@@ -30,6 +32,27 @@ namespace LastRing.Unity.Net
             _stream = client.GetStream();
             var t = new Thread(ReadLoop) { IsBackground = true, Name = "tcp-read" };
             t.Start();
+        }
+
+        /// <summary>Virtual connection over the host's relay link: bytes
+        /// arrive via <see cref="Ingest"/> from the relay read thread and
+        /// sends are wrapped into relay DATA frames for this channel.</summary>
+        public TcpConn(Action<byte[]> relaySend, Action relayClose)
+        {
+            _relaySend = relaySend;
+            _relayClose = relayClose;
+        }
+
+        /// <summary>Feed bytes demultiplexed from the relay (read thread).</summary>
+        public void Ingest(byte[] buf, int n) =>
+            Reassembler.Feed(buf, 0, n, (type, payload) => Inbox.Enqueue((type, payload)));
+
+        /// <summary>The relay reported this channel or the room gone.</summary>
+        public void RemoteClosed()
+        {
+            if (!Alive) return;
+            Alive = false;
+            Inbox.Enqueue((Msg.Error, null));
         }
 
         private void ReadLoop()
@@ -54,7 +77,11 @@ namespace LastRing.Unity.Net
             if (!Alive) return;
             try
             {
-                lock (_writeLock) _stream.Write(data, 0, data.Length);
+                lock (_writeLock)
+                {
+                    if (_relaySend != null) _relaySend(data);
+                    else _stream.Write(data, 0, data.Length);
+                }
             }
             catch { Alive = false; }
         }
@@ -62,7 +89,12 @@ namespace LastRing.Unity.Net
         public void Close()
         {
             Alive = false;
-            try { _client.Close(); } catch { /* ignore */ }
+            try
+            {
+                if (_relayClose != null) _relayClose();
+                else _client.Close();
+            }
+            catch { /* ignore */ }
         }
     }
 
@@ -74,6 +106,7 @@ namespace LastRing.Unity.Net
     {
         public readonly MatchSim Sim;
         private TcpListener _listener;
+        private RelayHostLink _relay;
         private volatile bool _running;
 
         private sealed class Client
@@ -124,6 +157,38 @@ namespace LastRing.Unity.Net
             t.Start();
         }
 
+        /// <summary>Online mode: register this host on the relay server and
+        /// accept joining clients as multiplexed channels instead of opening
+        /// a local listener. Returns false + an error message when the relay
+        /// cannot be reached or the room code is already in use.</summary>
+        public bool StartRelay(string host, int port, string code, out string error)
+        {
+            error = null;
+            try
+            {
+                var link = new RelayHostLink(host, port, code);
+                link.OnOpen = conn => _mainQueue.Enqueue(() =>
+                {
+                    _clients[conn] = new Client { Conn = conn, LastRecv = TimeNow };
+                    Debug.Log("[host] relay channel opened");
+                });
+                _relay = link;
+                _running = true;
+                link.Start();
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[host] relay start failed: " + e);
+                var st = (e.StackTrace ?? "").Split('\n');
+                error = e.GetType().Name + ": " + e.Message
+                    + (st.Length > 0 ? " @" + st[0].Trim() : "");
+                try { _relay?.Close(); } catch { }
+                _relay = null;
+                return false;
+            }
+        }
+
         /// <summary>Add the hosting player to the roster and take ownership of
         /// its authoritative state. Must run before clients connect.</summary>
         public PlayerState AddLocalPlayer(string name)
@@ -158,6 +223,8 @@ namespace LastRing.Unity.Net
         public void Stop()
         {
             _running = false;
+            try { _relay?.Close(); } catch { /* ignore */ }
+            _relay = null;
             try { _listener?.Stop(); } catch { /* ignore */ }
             foreach (var c in _clients.Values) c.Conn.Close();
             _clients.Clear();

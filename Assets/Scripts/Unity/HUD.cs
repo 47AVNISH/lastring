@@ -38,6 +38,7 @@ namespace LastRing.Unity
         private bool _settingsOpen;
         private bool _lockerOpen;
         private bool _loadoutOpen;
+        private bool _onlineOpen;
 
         // Map maker: selected palette entry (Palette = eraser), rotation for
         // the next piece, and the cached "cell already taken by the arena"
@@ -164,6 +165,10 @@ namespace LastRing.Unity
                 // primary before hosting or joining.
                 if (_loadoutOpen && _gm.Mode != AppMode.Menu) _loadoutOpen = false;
                 if (_loadoutOpen) DrawLoadout(w, h);
+
+                // Online sheet: relay host / join across the internet.
+                if (_onlineOpen && _gm.Mode != AppMode.Menu) _onlineOpen = false;
+                if (_onlineOpen) DrawOnline(w, h);
             }
             finally
             {
@@ -210,7 +215,7 @@ namespace LastRing.Unity
 
             // While settings, the locker or the loadout sheet is open the
             // menu beneath is display-only.
-            GUI.enabled = !_settingsOpen && !_lockerOpen && !_loadoutOpen;
+            GUI.enabled = !_settingsOpen && !_lockerOpen && !_loadoutOpen && !_onlineOpen;
 
             // Name row: full width — the field needs the room on phones.
             GUI.Label(new Rect(cx - bw * 0.5f, yName, 74, 58), "NAME", _label);
@@ -262,22 +267,30 @@ namespace LastRing.Unity
             // Settings + Locker + map maker share a row. The map maker is the
             // only way a player's own cover reaches a match, so it lives on
             // the main menu rather than inside settings.
-            // Settings / Locker / Loadout / Map Maker in a 2x2 block. Four
-            // 89 px buttons in one row clipped their labels on desktop;
-            // two 186 px columns read cleanly. The row costs 46 px, which
-            // still leaves the room list inside the 720 px design height.
+            // Settings / Locker / Loadout on row 1 (three 121 px columns),
+            // Map Maker / Online Play on row 2 (two 186 px columns). Two rows
+            // keep the room list and the footer inside the 720 px design height.
             float yKit2 = yKit + 50f;
             float half = (bw - 8f) * 0.5f;
-            if (Button(new Rect(cx - bw * 0.5f, yKit, half, 44f), "SETTINGS", _btnMode))
+            float third = (bw - 16f) / 3f;
+            if (Button(new Rect(cx - bw * 0.5f, yKit, third, 44f), "SETTINGS", _btnMode))
                 _settingsOpen = true;
-            if (Button(new Rect(cx - bw * 0.5f + half + 8f, yKit, half, 44f),
+            if (Button(new Rect(cx - bw * 0.5f + third + 8f, yKit, third, 44f),
                 "LOCKER", _btnMode))
                 _lockerOpen = true;
-            if (Button(new Rect(cx - bw * 0.5f, yKit2, half, 44f), "LOADOUT", _btnMode))
+            if (Button(new Rect(cx - bw * 0.5f + (third + 8f) * 2f, yKit, third, 44f),
+                "LOADOUT", _btnMode))
                 _loadoutOpen = true;
-            if (Button(new Rect(cx - bw * 0.5f + half + 8f, yKit2, half, 44f),
+            if (Button(new Rect(cx - bw * 0.5f, yKit2, half, 44f),
                 "MAP MAKER", _btnMode))
                 _gm.OpenMapEditor();
+            if (Button(new Rect(cx - bw * 0.5f + half + 8f, yKit2, half, 44f),
+                "ONLINE PLAY", _btnMode))
+            {
+                _onlineOpen = true;
+                _gm.Status = "";
+                Sfx.Play("click", 0.6f);
+            }
 
             // Discovered rooms.
             float ry = yRooms;
@@ -584,12 +597,14 @@ namespace LastRing.Unity
             float cx = w * 0.5f;
 
             GUI.Label(new Rect(0, h * 0.08f, w, 54),
-                "HOSTING — players join via " + _gm.HostIp, _h1);
+                _gm.OnlineHost
+                    ? "HOSTING ONLINE  -  CODE " + _gm.OnlineCode
+                    : "HOSTING - players join via " + _gm.HostIp, _h1);
             var mi = new GUIStyle(_center);
             mi.fontSize = 22;
             mi.normal.textColor = new Color(1f, 0.85f, 0.45f);
             GUI.Label(new Rect(0, h * 0.08f + 58, w, 26),
-                ModeLine(), mi);
+                _gm.OnlineHost ? ModeLine() + "  |  relay " + _gm.RelayAddr : ModeLine(), mi);
 
             DrawRoster(cx - bw * 0.5f, h * 0.20f, bw);
             DrawClassPicker(cx - bw * 0.5f, h * 0.47f, bw);
@@ -2114,6 +2129,83 @@ namespace LastRing.Unity
 
                 if (ready && GUI.Button(r, GUIContent.none, GUIStyle.none))
                     _gm.UseStreak(i);
+            }
+        }
+
+        /* ================= online (relay) ================= */
+
+        /// <summary>Online play sheet: enter the relay address, host a room
+        /// (gets a 4-letter code) or join one with the host's code. The relay
+        /// only forwards bytes; LAN play stays on the menu's discovery list
+        /// and needs none of this.</summary>
+        private void DrawOnline(float w, float h)
+        {
+            Dim(0.88f);
+            GUI.Label(new Rect(0, h * 0.045f, w, 56), "ONLINE PLAY", _title);
+            var hint = new GUIStyle(_small);
+            hint.alignment = TextAnchor.MiddleCenter;
+            hint.fontSize = 16;
+            hint.normal.textColor = new Color(1f, 1f, 1f, 0.6f);
+            GUI.Label(new Rect(0, h * 0.045f + 64f, w, 24),
+                "PLAY OVER THE INTERNET THROUGH A RELAY  -  NO PORT FORWARDING", hint);
+
+            float pw = 620f, x = w * 0.5f - pw * 0.5f;
+            float y = 150f;
+            DrawPanel(new Rect(x - 20f, y - 16f, pw + 40f, 372f), 0.55f);
+
+            var lbl = new GUIStyle(_small);
+            lbl.fontSize = 15;
+            lbl.alignment = TextAnchor.MiddleLeft;
+            lbl.normal.textColor = new Color(1f, 1f, 1f, 0.75f);
+            var note = new GUIStyle(_small);
+            note.fontSize = 13;
+            note.alignment = TextAnchor.MiddleLeft;
+            note.normal.textColor = new Color(1f, 1f, 1f, 0.5f);
+
+            GUI.Label(new Rect(x, y, 150, 30), "RELAY SERVER", lbl);
+            _gm.RelayAddr = GUI.TextField(new Rect(x + 156f, y, pw - 156f, 42f),
+                _gm.RelayAddr ?? "", 64);
+            GUI.Label(new Rect(x, y + 48f, pw, 20f),
+                "host:port of a relay (default port 47779). Run relay/ from the repo on any", note);
+            GUI.Label(new Rect(x, y + 66f, pw, 20f),
+                "PC or VPS that both players can reach. LAN on the same WiFi needs no relay.", note);
+
+            float yHost = y + 108f;
+            if (Button(new Rect(x, yHost, 300f, 54f), "HOST ONLINE", _btnBig))
+            {
+                _gm.RelayAddr = _gm.RelayAddr?.Trim() ?? "";
+                _gm.HostOnline();
+            }
+            GUI.Label(new Rect(x + 316f, yHost + 4f, pw - 316f, 46f),
+                "Creates a room code you share with friends.\nThey join with that code on the same relay.", note);
+
+            float yJoin = yHost + 76f;
+            GUI.Label(new Rect(x, yJoin, 100, 46), "CODE", lbl);
+            string code = GUI.TextField(new Rect(x + 72f, yJoin, 110f, 42f),
+                (_gm.JoinCode ?? "").ToUpperInvariant(), 8).ToUpperInvariant();
+            _gm.JoinCode = code;
+            if (Button(new Rect(x + 196f, yJoin, 210f, 46f), "JOIN ONLINE", _btnMode))
+            {
+                _gm.RelayAddr = _gm.RelayAddr?.Trim() ?? "";
+                _gm.JoinOnline();
+            }
+            GUI.Label(new Rect(x + 418f, yJoin + 10f, pw - 418f, 26f),
+                "host's room code", note);
+
+            var st = new GUIStyle(_small);
+            st.fontSize = 16;
+            st.alignment = TextAnchor.MiddleLeft;
+            st.normal.textColor = new Color(1f, 0.6f, 0.5f);
+            if (!string.IsNullOrEmpty(_gm.Status))
+                GUI.Label(new Rect(x, yJoin + 62f, pw, 24f), _gm.Status, st);
+
+            if (Button(new Rect(w * 0.5f - 130f, 556f, 260f, 52f), "BACK", _btnBig))
+            {
+                PlayerPrefs.SetString("set.relay", _gm.RelayAddr ?? "");
+                PlayerPrefs.SetString("set.joincode", _gm.JoinCode ?? "");
+                PlayerPrefs.Save();
+                _onlineOpen = false;
+                Sfx.Play("click", 0.6f);
             }
         }
 
