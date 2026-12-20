@@ -40,6 +40,22 @@ namespace LastRing.Unity
         private bool _loadoutOpen;
         private bool _onlineOpen;
 
+        /// <summary>Last status string seen, so a lobby outcome plays its
+        /// sound once instead of on every frame the label is drawn.</summary>
+        private string _lastStatus = "";
+
+        /// <summary>Last room code drawn in the host lobby, for the same
+        /// once-only reason (the code is redrawn every frame).</summary>
+        private string _lastHostCode = "";
+
+        /// <summary>True for every status that means something went wrong —
+        /// dead relay, refused join, missing fields. Drives the deny sound;
+        /// the label style picks its own subset.</summary>
+        private static bool StatusIsError(string s) =>
+            s.StartsWith("Join failed") || s.StartsWith("Disconnected")
+            || s.StartsWith("Relay failed") || s.StartsWith("Host timed out")
+            || s.StartsWith("Enter a relay") || s.StartsWith("Enter the host");
+
         // Map maker: selected palette entry (Palette = eraser), rotation for
         // the next piece, and the cached "cell already taken by the arena"
         // grid so a tap can be refused before it is written.
@@ -113,6 +129,22 @@ namespace LastRing.Unity
             try
             {
                 float w = HudLayout.W, h = HudLayout.H;
+
+                // Status is written from every mode — menu validation, the
+                // connecting screen, a mid-match drop — so the sound edge
+                // detects here, common to all of them. Inside DrawMenu it
+                // would never fire once a join has started (Mode is no longer
+                // Menu, so DrawConnecting draws the status instead).
+                if (_gm.Status.Length > 0)
+                {
+                    if (_gm.Status != _lastStatus)
+                    {
+                        if (StatusIsError(_gm.Status)) Sfx.Play("deny", 0.7f);
+                        else if (_gm.Status == "Connected") Sfx.Play("confirm", 0.7f);
+                        _lastStatus = _gm.Status;
+                    }
+                }
+                else _lastStatus = "";
 
                 if (_gm.Mode == AppMode.Menu)
                 {
@@ -595,6 +627,13 @@ namespace LastRing.Unity
             Dim(0.35f);
             float bw = 420f;
             float cx = w * 0.5f;
+
+            // The room code appearing IS the host's success moment — the
+            // thing they were waiting for — so it chimes exactly once.
+            string code = _gm.OnlineHost ? _gm.OnlineCode : "";
+            if (code.Length > 0 && code != _lastHostCode)
+                Sfx.Play("confirm", 0.7f);
+            _lastHostCode = code;
 
             GUI.Label(new Rect(0, h * 0.08f, w, 54),
                 _gm.OnlineHost

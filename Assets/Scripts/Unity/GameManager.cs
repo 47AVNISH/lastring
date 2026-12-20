@@ -3438,9 +3438,11 @@ namespace LastRing.Unity
             {
                 InputManager.SwitchQueued = false;
                 byte next = Local.DisplaySlot == 0 ? (byte)1 : (byte)0;
+                bool moved = false;
                 if (Mode == AppMode.Host)
                 {
                     Server.LocalSwitch(next);
+                    moved = true;
                 }
                 else
                 {
@@ -3450,15 +3452,17 @@ namespace LastRing.Unity
                         Local.ReloadLeft = 0f;
                         Local.MedkitLeft = 0f;
                         Net?.Send(Proto.SwitchSlot(next));
+                        moved = true;
                     }
                 }
-                Sfx.Play("click", 0.6f);
+                // An empty second slot is a real outcome, not a click: say so.
+                Sfx.Play(moved ? "switch" : "deny", moved ? 0.7f : 0.55f);
             }
 
             if (InputManager.ReloadQueued)
             {
                 InputManager.ReloadQueued = false;
-                Local.StartReloadPrediction();
+                if (Local.StartReloadPrediction()) Sfx.Play("reload", 0.75f);
             }
 
             if (InputManager.GrenadeQueued)
@@ -3740,7 +3744,7 @@ namespace LastRing.Unity
             if (Local.DisplayCooldown > 0f || Local.IsReloading) return;
             if (Local.DisplayAmmo <= 0)
             {
-                Local.StartReloadPrediction();
+                if (Local.StartReloadPrediction()) Sfx.Play("reload", 0.75f);
                 return;
             }
 

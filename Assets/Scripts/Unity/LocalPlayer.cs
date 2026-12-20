@@ -336,17 +336,23 @@ namespace LastRing.Unity
             ? Mathf.Clamp(Mathf.RoundToInt(State.ReviveProgress / Rules.ReviveChannel * 100f), 0, 100)
             : RevivePctOnMe;
 
-        public void StartReloadPrediction()
+        /// <summary>Begin a reload. Returns true only when one actually
+        /// starts, so the caller can play the reload sound for real instead
+        /// of on a press that was blocked (empty reserve, full magazine,
+        /// still cycling).</summary>
+        public bool StartReloadPrediction()
         {
+            var g = CurGun;
+            if (g.Base == WeaponId.None || g.Mag >= g.MagSize || g.Reserve <= 0)
+                return false;
             if (State != null)
             {
                 GameManager.I.Server?.LocalReload();
-                return;
+                return true;
             }
-            if (ReloadLeft > 0f) return;
-            var g = CurGun;
-            if (g.Base == WeaponId.None || g.Mag >= g.MagSize || g.Reserve <= 0) return;
+            if (ReloadLeft > 0f) return false;
             ReloadLeft = g.ReloadTime;
+            return true;
         }
 
         private void FinishReloadPrediction()

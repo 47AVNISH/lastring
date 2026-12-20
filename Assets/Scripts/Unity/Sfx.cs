@@ -145,6 +145,70 @@ namespace LastRing.Unity
                              * Mathf.Exp(-t * 80f);
                 return thud * 0.85f + grit;
             });
+
+            // Reload: three stages in one clip — magazine release, magazine
+            // drops free, magazine seats with the bolt — so the sound lands
+            // across the whole reload animation instead of at its start.
+            Clips["reload"] = Make("reload", 0.44f, (t, n) =>
+            {
+                float noise = (float)(n * 2 - 1);
+
+                float t1 = t - 0.02f;
+                float c1 = t1 >= 0f
+                    ? (noise * 0.6f + Mathf.Sin(2f * Mathf.PI * 2400f * t1))
+                      * Mathf.Exp(-t1 * 90f) * 0.7f
+                    : 0f;
+
+                float t2 = t - 0.16f;
+                float c2 = t2 >= 0f
+                    ? (noise * 0.5f + Mathf.Sin(2f * Mathf.PI * 1500f * t2))
+                      * Mathf.Exp(-t2 * 60f) * 0.55f
+                    : 0f;
+
+                float t3 = t - 0.33f;
+                float c3 = t3 >= 0f
+                    ? (Mathf.Sin(2f * Mathf.PI * 160f * t3) * 0.9f + noise * 0.45f)
+                      * Mathf.Exp(-t3 * 26f)
+                    : 0f;
+
+                return c1 + c2 + c3;
+            });
+
+            // Weapon swap: two quick mechanical clicks — rack out, rack in.
+            Clips["switch"] = Make("switch", 0.12f, (t, n) =>
+            {
+                float noise = (float)(n * 2 - 1);
+                float a = (noise * 0.7f + Mathf.Sin(2f * Mathf.PI * 1900f * t))
+                          * Mathf.Exp(-t * 70f) * 0.8f;
+                float t2 = t - 0.055f;
+                float b = t2 >= 0f
+                    ? (noise * 0.6f + Mathf.Sin(2f * Mathf.PI * 1250f * t2))
+                      * Mathf.Exp(-t2 * 55f)
+                    : 0f;
+                return a + b;
+            });
+
+            // Deny: two low square pulses — "that didn't work". Used for
+            // failed connects, dead relays and blocked actions.
+            Clips["deny"] = Make("deny", 0.32f, (t, n) =>
+            {
+                float gate = (t < 0.13f ? 1f : 0f) + (t >= 0.17f ? 1f : 0f);
+                if (gate <= 0f) return 0f;
+                float local = t < 0.13f ? t : t - 0.17f;
+                float square = Mathf.Sin(2f * Mathf.PI * 172f * t) >= 0f ? 1f : -1f;
+                return (square * 0.55f + (float)(n * 2 - 1) * 0.12f)
+                       * Mathf.Exp(-local * 9f) * gate;
+            });
+
+            // Confirm: rising two-tone chime — room created, connection up.
+            Clips["confirm"] = Make("confirm", 0.34f, (t, n) =>
+            {
+                bool second = t >= 0.13f;
+                float local = second ? t - 0.13f : t;
+                float f = second ? 990f : 660f;
+                return Mathf.Sin(2f * Mathf.PI * f * local)
+                       * Mathf.Exp(-local * 7f) * 0.8f;
+            });
         }
 
         private static AudioClip Make(string name, float seconds, System.Func<float, float, float> gen)
