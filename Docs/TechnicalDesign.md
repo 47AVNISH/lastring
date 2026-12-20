@@ -92,7 +92,9 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - **Readability + audio (v1.23):** emissive team accents (helmet band, back
   plate, pads) and lifted kit palette floors so the operator reads against
   the map; procedural SFX for reload, weapon swap and lobby outcomes (a deny
-  buzz on a failed connect, a confirm chime on a live one). Lighting keeps the
+  buzz on a failed connect, a confirm chime on a live one). Every touch
+  button uses one neutral slate grey — pressed/active, cooldown and
+  unavailable states differ only in opacity, not hue. Lighting keeps the
   shadow side legible with **ambient alone** — a second directional light was
   tried first and removed: in the built-in forward renderer it draws the whole
   scene twice per frame and cost phones ~120 → 40-60 fps.

@@ -3239,6 +3239,25 @@ namespace LastRing.Unity
 
         /* ================= touch controls ================= */
 
+        // One neutral grey surface for every touch button (v1.23). The
+        // cluster used to be colour-coded per action (red fire, blue jump,
+        // yellow reload, green swap, pink medkit, cyan ability) and read as a
+        // rainbow over the map. Every button now shares the same grey;
+        // state is carried by opacity alone:
+        //   TouchFill    idle
+        //   TouchFillOn  active (aim locked, ability running, scoreboard up,
+        //                reviving, driving, FPP on)
+        //   TouchFillCd  cooling down (ability timer)
+        //   TouchFillOff unavailable (no grenades / medkits left)
+        // The base grey is a slate tone, dark enough to read as a disc over
+        // sunlit concrete and light enough to hold the white icon on a dark
+        // wall — a lighter grey vanished into the pavement.
+        private static readonly Color TouchFill = new Color(0.40f, 0.43f, 0.47f, 0.58f);
+        private static readonly Color TouchFillOn = new Color(0.56f, 0.60f, 0.64f, 0.74f);
+        private static readonly Color TouchFillOff = new Color(0.38f, 0.41f, 0.45f, 0.26f);
+        private static readonly Color TouchFillCd = new Color(0.38f, 0.41f, 0.45f, 0.36f);
+        private static readonly Color TouchIconOn = new Color(1f, 1f, 1f, 1f);
+
         private void DrawTouchControls(float w, float h)
         {
             var iconCol = new Color(1f, 1f, 1f, 0.9f);
@@ -3256,25 +3275,25 @@ namespace LastRing.Unity
             DrawCircle(knob, HudLayout.MoveRadius * 0.42f, new Color(1f, 1f, 1f, 0.35f));
 
             DrawIconButton(HudLayout.FirePos, HudLayout.FireR, Icons.Kind.Fire,
-                new Color(1f, 0.35f, 0.3f, 0.5f), iconCol);
+                TouchFill, iconCol);
             DrawIconButton(HudLayout.JumpPos, HudLayout.JumpR, Icons.Kind.Jump,
-                new Color(0.4f, 0.7f, 1f, 0.4f), iconCol);
+                TouchFill, iconCol);
             DrawIconButton(HudLayout.ReloadPos, HudLayout.ReloadR, Icons.Kind.Reload,
-                new Color(1f, 0.85f, 0.3f, 0.4f), iconCol);
+                TouchFill, iconCol);
             DrawIconButton(HudLayout.SwitchPos, HudLayout.SwitchR, Icons.Kind.Swap,
-                new Color(0.6f, 1f, 0.6f, 0.4f), iconCol);
+                TouchFill, iconCol);
 
             var local = _gm.Local;
             int nades = local != null ? local.DisplayGrenades : 0;
             int kits = local != null ? local.DisplayMedkits : 0;
             DrawIconButton(HudLayout.GrenadePos, HudLayout.GrenadeR,
                 Icons.Kind.Grenade,
-                new Color(0.4f, 0.9f, 0.4f, nades > 0 ? 0.45f : 0.2f),
+                nades > 0 ? TouchFill : TouchFillOff,
                 nades > 0 ? iconCol : iconDim,
                 nades > 0 ? nades.ToString() : null);
             DrawIconButton(HudLayout.MedkitPos, HudLayout.MedkitR,
                 Icons.Kind.Medkit,
-                new Color(1f, 0.5f, 0.55f, kits > 0 ? 0.45f : 0.2f),
+                kits > 0 ? TouchFill : TouchFillOff,
                 kits > 0 ? iconCol : iconDim,
                 kits > 0 ? kits.ToString() : null);
 
@@ -3282,26 +3301,24 @@ namespace LastRing.Unity
             // place while it recharges, so the button is never a plain blob.
             float abCd = local != null ? local.DisplayAbilityCd : 0f;
             bool abOn = local != null && local.DisplayAbilityT > 0f;
-            Color abFill = abOn ? new Color(1f, 0.75f, 0.25f, 0.6f)
-                : new Color(0.3f, 0.95f, 0.95f, abCd > 0f ? 0.25f : 0.5f);
+            Color abFill = abOn ? TouchFillOn : abCd > 0f ? TouchFillCd : TouchFill;
             if (abCd > 0f)
                 DrawCircleButton(HudLayout.AbilityPos, HudLayout.AbilityR,
-                    Mathf.CeilToInt(abCd).ToString(), abFill,
-                    abCd > 0f ? iconDim : iconCol);
+                    Mathf.CeilToInt(abCd).ToString(), abFill, iconDim);
             else
                 DrawIconButton(HudLayout.AbilityPos, HudLayout.AbilityR,
-                    Icons.Kind.Ability, abFill, iconCol);
+                    Icons.Kind.Ability, abFill, abOn ? TouchIconOn : iconCol);
 
-            // ADS toggle — glows while the aim is locked on.
+            // ADS toggle — brightens while the aim is locked on.
             bool aiming = local != null && local.Aiming;
             DrawIconButton(HudLayout.AimPos, HudLayout.AimR, Icons.Kind.Aim,
-                new Color(1f, 0.85f, 0.35f, aiming ? 0.6f : 0.4f),
-                aiming ? new Color(1f, 0.95f, 0.6f, 1f) : iconCol);
+                aiming ? TouchFillOn : TouchFill,
+                aiming ? TouchIconOn : iconCol);
 
             // Scoreboard toggle — top of the right cluster.
             DrawIconButton(HudLayout.ScorePos, HudLayout.ScoreR, Icons.Kind.Score,
-                new Color(0.6f, 0.7f, 0.9f, InputManager.ScoreToggle ? 0.6f : 0.35f),
-                iconCol);
+                InputManager.ScoreToggle ? TouchFillOn : TouchFill,
+                InputManager.ScoreToggle ? TouchIconOn : iconCol);
 
             // Pause + view toggle (top-right by default, fully movable).
             // Drawn by DrawTopIcons for every input scheme.
@@ -3312,7 +3329,8 @@ namespace LastRing.Unity
             if (reviving || _gm.ReviveTargetHint >= 0)
                 DrawIconButton(HudLayout.RevivePos, HudLayout.ReviveR,
                     Icons.Kind.Revive,
-                    new Color(0.35f, 0.95f, 0.5f, reviving ? 0.6f : 0.5f), iconCol);
+                    reviving ? TouchFillOn : TouchFill,
+                    reviving ? TouchIconOn : iconCol);
 
             // Contextual ENTER/EXIT button — mountable hull nearby, or exit
             // while driving.
@@ -3320,8 +3338,8 @@ namespace LastRing.Unity
             if (driving || _gm.EnterHintVehicle >= 0)
                 DrawIconButton(HudLayout.EnterPos, HudLayout.EnterR,
                     Icons.Kind.Enter,
-                    driving ? new Color(1f, 0.55f, 0.3f, 0.55f)
-                            : new Color(0.45f, 0.8f, 1f, 0.5f), iconCol);
+                    driving ? TouchFillOn : TouchFill,
+                    driving ? TouchIconOn : iconCol);
         }
 
         /// <summary>Pause + TPP/FPP icons. On phones these are ordinary
@@ -3331,10 +3349,10 @@ namespace LastRing.Unity
         private void DrawTopIcons()
         {
             DrawIconButton(HudLayout.PausePos, HudLayout.PauseR, Icons.Kind.Pause,
-                new Color(0.1f, 0.13f, 0.18f, 0.7f), new Color(1f, 1f, 1f, 0.9f));
+                TouchFill, new Color(1f, 1f, 1f, 0.9f));
             DrawIconButton(HudLayout.FppPos, HudLayout.FppR, Icons.Kind.View,
-                new Color(0.1f, 0.13f, 0.18f, 0.7f),
-                _gm.Fpp ? new Color(0.55f, 0.9f, 1f) : new Color(1f, 1f, 1f, 0.9f));
+                _gm.Fpp ? TouchFillOn : TouchFill,
+                _gm.Fpp ? TouchIconOn : new Color(1f, 1f, 1f, 0.9f));
         }
 
         /// <summary>Circular button with a procedural icon (no text).</summary>
