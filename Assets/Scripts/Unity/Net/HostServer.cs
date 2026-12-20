@@ -624,13 +624,7 @@ namespace LastRing.Unity.Net
                 var list = new List<Proto.SnapPlayer>(Sim.Players.Count);
                 foreach (var p in Sim.Players)
                 {
-                    byte flags = 0;
-                    if (p.Alive) flags |= 1;
-                    if (p.Grounded) flags |= 2;
-                    if (p.Moving) flags |= 4;
-                    if (p.SpawnProtect > 0f) flags |= 8;
-                    if (p.Downed) flags |= 16;
-                    if (p.Aiming) flags |= 32;   // ADS -> remote aim pose
+                    byte flags = Proto.SnapFlags(p);
                     list.Add(new Proto.SnapPlayer
                     {
                         Id = p.Id,

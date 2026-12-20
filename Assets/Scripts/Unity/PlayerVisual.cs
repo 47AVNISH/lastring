@@ -50,6 +50,22 @@ namespace LastRing.Unity
         // player's weights from the same blends that move GunPivot; remotes
         // infer a sprint from speed. Smoothed here so a pose change eases.
         public float AimPose, SprintPose, ReloadPose;
+
+        /// <summary>Smoothed horizontal speed (m/s) from the walk-cycle sampler —
+        /// the remote-audio pass uses it for footstep cadence and volume.</summary>
+        public float Speed => _speed;
+
+        /// <summary>Grounded bit of the last snapshot/exact flags.</summary>
+        public bool Grounded => (Flags & Proto.FlagGrounded) != 0;
+
+        // Remote-audio bookkeeping (GameManager.TickRemoteAudio / the host's
+        // exact update). Kept here so it works for host remotes and client
+        // remotes alike without per-id dictionaries.
+        [System.NonSerialized] public float StepAcc;
+        [System.NonSerialized] public bool WasAirborne;
+        [System.NonSerialized] public bool NetReloading;
+        [System.NonSerialized] public byte NetSlot;
+        [System.NonSerialized] public bool NetInit;
         private float _poseAim, _poseSprint, _poseReload;
         private GameObject _gunModel;
         private GameObject _muzzle;

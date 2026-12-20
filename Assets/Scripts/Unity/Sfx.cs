@@ -146,6 +146,17 @@ namespace LastRing.Unity
                 return thud * 0.85f + grit;
             });
 
+            // Landing: a heavier boot thud than the step — low body plus a
+            // short gritty scuff, used when a fall ends (local or remote).
+            Clips["land"] = Make("land", 0.16f, (t, n) =>
+            {
+                float thud = Mathf.Sin(2f * Mathf.PI * 68f * t) * Mathf.Exp(-t * 22f);
+                float scuff = ((float)(n * 2 - 1) * 0.5f
+                               + Mathf.Sin(2f * Mathf.PI * 1300f * t) * 0.2f)
+                              * Mathf.Exp(-t * 55f);
+                return thud * 0.9f + scuff;
+            });
+
             // Reload: three stages in one clip — magazine release, magazine
             // drops free, magazine seats with the bolt — so the sound lands
             // across the whole reload animation instead of at its start.
@@ -235,10 +246,11 @@ namespace LastRing.Unity
 
         /// <summary>Play at a world position: attenuated by distance from the
         /// main camera and panned to the side the sound came from.</summary>
-        public static void PlayAt(string name, Vector3 worldPos, float maxVol = 1f)
+        public static void PlayAt(string name, Vector3 worldPos, float maxVol = 1f,
+            float pitch = 1f)
         {
             var cam = Camera.main;
-            if (cam == null) { Play(name, maxVol); return; }
+            if (cam == null) { Play(name, maxVol, pitch); return; }
             float dist = Vector3.Distance(cam.transform.position, worldPos);
             float vol = Mathf.Clamp01(1f - dist / 55f) * maxVol * Volume;
             if (vol <= 0.02f) return;
@@ -248,8 +260,10 @@ namespace LastRing.Unity
             pan = Mathf.Clamp(Vector3.Dot(to, right), -1f, 0.85f) * 0.7f;
             if (_src == null || !Clips.TryGetValue(name, out var clip)) return;
             _src.panStereo = pan;
+            _src.pitch = pitch;
             _src.PlayOneShot(clip, vol);
             _src.panStereo = 0f;
+            _src.pitch = 1f;
         }
     }
 }

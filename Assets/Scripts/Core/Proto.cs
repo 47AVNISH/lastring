@@ -330,6 +330,23 @@ namespace LastRing.Core
             public byte GunTier;
         }
 
+        // SnapPlayer.Flags bits (one place, so the wire snapshot and the host's
+        // exact remote updates can never disagree).
+        public const byte FlagAlive = 1, FlagGrounded = 2, FlagMoving = 4,
+            FlagProtected = 8, FlagDowned = 16, FlagAiming = 32;
+
+        public static byte SnapFlags(PlayerState p)
+        {
+            byte f = 0;
+            if (p.Alive) f |= FlagAlive;
+            if (p.Grounded) f |= FlagGrounded;
+            if (p.Moving) f |= FlagMoving;
+            if (p.SpawnProtect > 0f) f |= FlagProtected;
+            if (p.Downed) f |= FlagDowned;
+            if (p.Aiming) f |= FlagAiming;
+            return f;
+        }
+
         private static void WriteGun(ByteWriter w, WeaponInstance g)
         {
             w.U8((byte)g.Base);

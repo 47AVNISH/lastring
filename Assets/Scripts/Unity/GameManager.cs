@@ -653,6 +653,13 @@ namespace LastRing.Unity
                     break;
             }
 
+            // Remote action cues: footsteps, landings (and — for the host —
+            // reloads/swaps, handled in ApplyRemoteExact) positioned at each
+            // remote body, so other players can be heard as well as seen.
+            if (Mode != AppMode.Menu && Local != null && !Paused
+                && State == GameState.Playing)
+                TickRemoteAudio(dt);
+
             // Phones buzz once per fresh damage flash (rising edge — the
             // flash itself decays above, so a volley only pulses when the
             // screen actually flares again). Handheld.Vibrate exists only in
@@ -1604,7 +1611,27 @@ namespace LastRing.Unity
         }
 
         private void ApplyRemoteExact(PlayerVisual v, PlayerState p)
-        {            SetRiderVisible(v, p.VehicleId < 0);
+        {
+            SetRiderVisible(v, p.VehicleId < 0);
+            // Host-side remote sounds. Clients hear these from EvReloaded /
+            // EvSlotSwitched; the host is never in its own broadcast, so it
+            // reads the same transitions straight off the authoritative state.
+            if (p.Alive)
+            {
+                var at = new Vector3(p.X, p.Y, p.Z);
+                if (v.NetInit)
+                {
+                    if (p.ReloadTimer > 0f && !v.NetReloading)
+                        Sfx.PlayAt("reload", at, 0.7f);
+                    if (p.ActiveSlot != v.NetSlot)
+                        Sfx.PlayAt("switch", at, 0.6f);
+                }
+                v.NetReloading = p.ReloadTimer > 0f;
+                v.NetSlot = p.ActiveSlot;
+                v.NetInit = true;
+            }
+            else { v.NetReloading = false; v.NetInit = false; }
+            v.Flags = Proto.SnapFlags(p);
             v.Hp = p.Hp;
             v.Weapon = p.Weapon;
             v.WeaponRarity = (byte)p.CurGun.Rarity;
@@ -1629,6 +1656,44 @@ namespace LastRing.Unity
             else if (v.Alive)
             {
                 v.Alive = false;
+            }
+        }
+
+        /// <summary>Positional cues for every remote body: footsteps whose
+        /// cadence and volume follow the actual speed the interpolation buffer
+        /// produces, and a landing thud when the snapshot's grounded bit comes
+        /// back after being airborne. Runs on host and client alike; the host
+        /// already mirrors grounded/moving into PlayerVisual.Flags via
+        /// ApplyRemoteExact, clients via the snapshot flags.</summary>
+        private void TickRemoteAudio(float dt)
+        {
+            foreach (var v in Remotes.Values)
+            {
+                if (!v.Alive || v.Downed)
+                {
+                    v.StepAcc = 0f;
+                    v.WasAirborne = false;
+                    continue;
+                }
+                bool grounded = v.Grounded;
+                if (grounded && v.WasAirborne)
+                    Sfx.PlayAt("land", v.transform.position, 0.42f, 0.95f);
+                v.WasAirborne = !grounded;
+
+                float sp = v.Speed;
+                if (grounded && sp > 0.8f)
+                {
+                    float gap = sp > 4.6f ? 0.32f : 0.46f;
+                    v.StepAcc += dt;
+                    if (v.StepAcc >= gap)
+                    {
+                        v.StepAcc = 0f;
+                        float vol = 0.06f + Mathf.Clamp01(sp / 6.5f) * 0.38f;
+                        Sfx.PlayAt("step", v.transform.position, vol,
+                            UnityEngine.Random.Range(0.88f, 1.1f));
+                    }
+                }
+                else v.StepAcc = 0f;
             }
         }
 
@@ -2123,6 +2188,8 @@ namespace LastRing.Unity
                     int pid = r.I32();
                     byte slot = r.U8();
                     if (pid == MyId && Local != null) Local.ActiveSlot = slot;
+                    else if (Remotes.TryGetValue(pid, out var sv))
+                        Sfx.PlayAt("switch", sv.transform.position, 0.6f);
                     break;
                 }
 
@@ -2237,7 +2304,14 @@ namespace LastRing.Unity
                 }
 
                 case EventKind.Reloaded:
-                    break; // remote reload animation is cosmetic; ammo comes via snapshots
+                {
+                    // Remote reload reads through position + pan; the local
+                    // reload already plays from the key / auto-reload path.
+                    int pid = r.I32();
+                    if (pid != MyId && Remotes.TryGetValue(pid, out var rl))
+                        Sfx.PlayAt("reload", rl.transform.position, 0.7f);
+                    break;
+                }
 
                 case EventKind.Countdown:
                     CountdownSec = r.I32();
@@ -2979,8 +3053,8 @@ namespace LastRing.Unity
             }
 
             // Footsteps: cadence follows the actual move state, so walking,
-            // sprinting and strafing all read through audio. Only the local
-            // player emits them (remotes would need world-space sources).
+            // sprinting and strafing all read through audio. The local player
+            // and every remote both emit them (remotes via TickRemoteAudio).
             bool stepping = !Paused && State == GameState.Playing && Local.Alive
                             && !Local.Driving && Local.Grounded && Local.Moving;
             if (stepping)
@@ -2995,6 +3069,16 @@ namespace LastRing.Unity
                 }
             }
             else _stepAcc = 0f;
+
+            // Landing thud: LocalPlayer records the impact speed when a fall
+            // ends; a short hop is below its threshold and stays silent.
+            if (!Paused && State == GameState.Playing && Local != null
+                && Local.LandImpact > 0f)
+            {
+                float impact = Local.LandImpact;
+                Local.LandImpact = 0f;
+                Sfx.Play("land", Mathf.Clamp01(0.25f + impact * 0.05f), 1f);
+            }
 
             UpdateEnterHint();
             if (DrivingVehicle >= 0) SendVehicleInput(dt);

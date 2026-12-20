@@ -86,6 +86,10 @@ namespace LastRing.Unity
         /// recording of a fall carries the numbers.</summary>
         public float VelY => _vel.y;
 
+        /// <summary>Downward speed at the instant a fall ended, consumed by
+        /// GameManager to play the landing thud (0 = nothing to play).</summary>
+        public float LandImpact;
+
         public static LocalPlayer Create(int id, string name, Team team, bool isHost, Transform root)
         {
             var go = new GameObject(isHost ? "HostPlayer" : "ClientPlayer");
@@ -174,7 +178,9 @@ namespace LastRing.Unity
             _vel.x = flat.x;
             _vel.z = flat.z;
 
+            bool wasGrounded = Grounded;
             Grounded = Ctrl.isGrounded || _groundProbe;
+            if (Grounded && !wasGrounded && _vel.y < -4f) LandImpact = -_vel.y;
             if (Grounded && _vel.y < 0f) _vel.y = -2f;
             if (InputManager.JumpQueued && Grounded && !downed) _vel.y = Rules.JumpSpeed;
             InputManager.JumpQueued = false;
