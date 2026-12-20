@@ -49,19 +49,19 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 
 ---
 
-## 2. Current build status (v1.22)
+## 2. Current build status (v1.23)
 
 | Item | Value |
 |---|---|
 | Unity | 6000.3.x (Unity 6) |
-| `bundleVersion` | `1.22` |
-| Android `versionCode` | `23` |
-| Diag revision | `r13` |
+| `bundleVersion` | `1.23` |
+| Android `versionCode` | `24` |
+| Diag revision | `r14` |
 | Protocol | `11` (v11 adds loadout/streak fields + UAV timers) |
 | APK | `Builds/Android/LastRing.apk` (~24.1 MB) |
 | Windows player | `Builds/Windows/LastRing.exe` |
 | Core tests | 67/67 passing |
-| APK symbol check | 118/118 (`APK21_VERIFY_OK`) |
+| APK symbol check | 130/130 (`APK23_VERIFY_OK`) |
 
 ### 2.1 Feature inventory
 
@@ -85,6 +85,17 @@ A premium-feeling, pick-up-and-play 4v4 shooter that needs nothing but a WiFi ro
 - **Street dressing v2 (v1.22):** the kit's painted crosswalk and lane-arrow
   decals (atlas `T_Street_Decals`, wear and cracks included) on every
   junction approach, with the old procedural bars kept as fallback.
+- **Street dressing v3 (v1.23):** kit sidewalk slabs with rounded corner
+  returns at every junction, plus planter rows and bollards that skip the
+  crossing lanes — renderers and plain box colliders only, no simulation
+  solids.
+- **Readability + audio (v1.23):** emissive team accents (helmet band, back
+  plate, pads) and lifted kit palette floors so the operator reads against
+  the map; procedural SFX for reload, weapon swap and lobby outcomes (a deny
+  buzz on a failed connect, a confirm chime on a live one). Lighting keeps the
+  shadow side legible with **ambient alone** — a second directional light was
+  tried first and removed: in the built-in forward renderer it draws the whole
+  scene twice per frame and cost phones ~120 → 40-60 fps.
 - **Operator pass (v1.21):** the primitive soldier is the game's character style — two-segment arms in a shared two-handed gun hold (hip / ADS / sprint / reload blends), brighter team stripes (helmet band, chest stripe, armband), thigh holster/pouch, balaclava + goggles, and a live rotating **Locker turntable** rendered from the real `PlayerVisual`. The imported Grab3D bodies were removed.
 - **Modular city**: every block 4×4 m or larger is assembled from CC0 KayKit `building_A..F` modules inside its existing collision box; a missing pack falls back to the procedural box.
 - **In-game map maker**: per-arena 2 m grid, eight-piece palette (incl. a walk-through doorway and a thin pillar), tap/drag placement, undo/redo per stroke, clipboard share codes (`COPY`/`IMPORT`), 240-piece budget, pinch zoom + two-finger pan, autosave, host-validated layout shipped in `Welcome`.
