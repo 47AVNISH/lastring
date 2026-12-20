@@ -2009,6 +2009,12 @@ namespace LastRing.Unity
             if (ModelLibrary.Has("Downtown/Prop_Bollard"))
             {
                 for (float t = -half + 14f; t <= half - 14f; t += 22f)
+                {
+                    // Skip the junction box: with half = 60 the loop lands on
+                    // t = -2, which put four bollards in the middle of the
+                    // crossing lanes (they are Solids — cars and players
+                    // bumped a post that belongs on the pavement).
+                    if (Mathf.Abs(t) < 7f) continue;
                     for (int s = -1; s <= 1; s += 2)
                     {
                         PlaceStreetProp("Downtown/Prop_Bollard",
@@ -2016,6 +2022,7 @@ namespace LastRing.Unity
                         PlaceStreetProp("Downtown/Prop_Bollard",
                             new Vector3(s * 5.2f, 0f, t), 1.0f, 0.34f);
                     }
+                }
             }
             if (ModelLibrary.Has("Downtown/Prop_Planter_Single"))
                 for (int sx = -1; sx <= 1; sx += 2)
@@ -2033,6 +2040,61 @@ namespace LastRing.Unity
                         _root, new Vector3(t, 0f, (i % 3 - 1) * 1.7f), i * 40f,
                         0.7f, ModelLibrary.Fit.Width);
                     if (mh != null) mh.transform.position += Vector3.up * 0.07f;
+                }
+
+            // --- kit sidewalk (v1.23): real curb geometry at the junction.
+            // The rounded corner return tiles the four junction corners — its
+            // model-space cut corner is NW, so each copy is yawed to face the
+            // intersection — and straight slabs continue every sidewalk outward
+            // with their 3 cm gutter lip (+z in model space) toward the road.
+            // SpawnCentred grounds the 15 cm body on y = 0, so the slab edge
+            // reads as a proper curb; a runtime BoxCollider lets the
+            // CharacterController (stepOffset 0.35) step up onto it. Deliberately
+            // NO sim Solid: the flat movement solver, the seeded obstacle list
+            // and the capture points must not grow a wall where there is
+            // walkable pavement. A missing kit model is a no-op.
+            foreach (float t in new[] { 8f, 11f, 14f, 17f })
+            {
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(t, 0f, 5f), 180f);    // north sidewalk: road south
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(-t, 0f, 5f), 180f);
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(t, 0f, -5f), 0f);     // south sidewalk: road north
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(-t, 0f, -5f), 0f);
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(5f, 0f, t), 270f);    // east sidewalk: road west
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(5f, 0f, -t), 270f);
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(-5f, 0f, t), 90f);    // west sidewalk: road east
+                KitSidewalk("Downtown/Sidewalk_Straight_3m",
+                    new Vector3(-5f, 0f, -t), 90f);
+            }
+            // Corner returns: yaw maps the model's NW cut corner onto the
+            // direction of the junction centre (SW/NW/NE/SE respectively).
+            KitSidewalk("Downtown/Sidewalk_Corner_Round_3m",
+                new Vector3(5f, 0f, 5f), 270f);
+            KitSidewalk("Downtown/Sidewalk_Corner_Round_3m",
+                new Vector3(5f, 0f, -5f), 0f);
+            KitSidewalk("Downtown/Sidewalk_Corner_Round_3m",
+                new Vector3(-5f, 0f, -5f), 90f);
+            KitSidewalk("Downtown/Sidewalk_Corner_Round_3m",
+                new Vector3(-5f, 0f, 5f), 180f);
+
+            // Low planters on the outer edge of the sidewalk line at each
+            // crossing (1.6 m of walkway stays clear inside them). They sit
+            // outside the centre platform (|c| > 9) and clear of the ramps,
+            // so on every centre style they read as street furniture, not as
+            // geometry swallowed by the centrepiece.
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sz = -1; sz <= 1; sz += 2)
+                {
+                    PlaceStreetProp("Downtown/Sidewalk_Planter",
+                        new Vector3(sx * 6.5f, 0f, sz * 11.5f), 0.5f, 1.8f);
+                    PlaceStreetProp("Downtown/Sidewalk_Planter",
+                        new Vector3(sx * 11.5f, 0f, sz * 6.5f), 0.5f, 1.8f);
                 }
         }
 
@@ -2128,6 +2190,36 @@ namespace LastRing.Unity
             if (go == null) return;
             AddObstacle(pos.x, pos.z, footprint, footprint, h);
             Dressing++;
+        }
+
+        /// <summary>Place a kit sidewalk slab (v1.23): SpawnCentred grounds
+        /// its 15 cm body on y = 0 so the slab edge reads as a real curb, then
+        /// a runtime BoxCollider sized from the final bounds lets the
+        /// CharacterController (stepOffset 0.35) step up onto it. No sim Solid
+        /// is registered on purpose — pavement you can walk on must not become
+        /// a wall in the flat movement solver or in the seeded obstacle list
+        /// the layout tests read. Returns false, leaving nothing behind, when
+        /// the kit model is missing.</summary>
+        private static bool KitSidewalk(string key, Vector3 pos, float yaw)
+        {
+            var go = ModelLibrary.SpawnCentred(key, _root, pos, yaw, 3f,
+                ModelLibrary.Fit.Width);
+            if (go == null) return false;
+            var rs = go.GetComponentsInChildren<Renderer>();
+            if (rs.Length == 0)
+            {
+                Object.Destroy(go);
+                return false;
+            }
+            var b = rs[0].bounds;
+            for (int i = 1; i < rs.Length; i++) b.Encapsulate(rs[i].bounds);
+            var col = go.AddComponent<BoxCollider>();
+            var ls = go.transform.lossyScale;
+            col.center = go.transform.InverseTransformPoint(b.center);
+            col.size = new Vector3(b.size.x / ls.x, b.size.y / ls.y,
+                b.size.z / ls.z);
+            Dressing++;
+            return true;
         }
 
         /// <summary>Dress one procedural building with a Downtown kit model
