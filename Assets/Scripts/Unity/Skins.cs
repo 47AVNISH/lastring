@@ -41,18 +41,18 @@ namespace LastRing.Unity
                 default:
                 case 0: // RANGER — team colour, the original look
                     torso = tc;
-                    helmet = tc * 0.55f;
-                    vest = new Color(0.16f, 0.17f, 0.19f);
+                    helmet = tc * 0.62f;
+                    vest = new Color(0.27f, 0.28f, 0.31f);
                     sleeve = tc * 0.8f;
-                    pants = new Color(0.20f, 0.22f, 0.26f);
+                    pants = new Color(0.30f, 0.32f, 0.37f);
                     break;
 
                 case 1: // JUNGLE — faded olive with a team wash
                     torso = Team(new Color(0.30f, 0.38f, 0.20f), 0.45f);
-                    helmet = Team(new Color(0.20f, 0.27f, 0.14f), 0.45f);
-                    vest = new Color(0.22f, 0.25f, 0.15f);
+                    helmet = Team(new Color(0.22f, 0.29f, 0.16f), 0.45f);
+                    vest = new Color(0.28f, 0.31f, 0.20f);
                     sleeve = Team(new Color(0.26f, 0.33f, 0.18f), 0.40f);
-                    pants = new Color(0.27f, 0.29f, 0.20f);
+                    pants = new Color(0.31f, 0.33f, 0.23f);
                     break;
 
                 case 2: // DESERT — sand and leather
@@ -65,10 +65,10 @@ namespace LastRing.Unity
 
                 case 3: // URBAN — concrete greys with a team edge
                     torso = Team(new Color(0.46f, 0.48f, 0.52f), 0.50f);
-                    helmet = Team(new Color(0.32f, 0.34f, 0.38f), 0.50f);
-                    vest = new Color(0.18f, 0.19f, 0.21f);
+                    helmet = Team(new Color(0.36f, 0.38f, 0.42f), 0.50f);
+                    vest = new Color(0.26f, 0.27f, 0.30f);
                     sleeve = Team(new Color(0.40f, 0.42f, 0.46f), 0.45f);
-                    pants = new Color(0.24f, 0.25f, 0.28f);
+                    pants = new Color(0.31f, 0.32f, 0.36f);
                     break;
 
                 case 4: // ARCTIC — snow white with cold blue gear
@@ -79,12 +79,15 @@ namespace LastRing.Unity
                     pants = new Color(0.60f, 0.65f, 0.72f);
                     break;
 
-                case 5: // NIGHT OPS — black kit, team stripe only
-                    torso = Team(new Color(0.11f, 0.12f, 0.14f), 0.40f);
-                    helmet = Team(new Color(0.07f, 0.08f, 0.10f), 0.38f);
-                    vest = new Color(0.10f, 0.11f, 0.13f);
-                    sleeve = Team(new Color(0.13f, 0.14f, 0.17f), 0.36f);
-                    pants = new Color(0.10f, 0.11f, 0.13f);
+                case 5: // NIGHT OPS — black kit, team stripe only.
+                    // Still the darkest outfit by a clear margin, but the old
+                    // 0.07–0.14 floor was a void: the character disappeared
+                    // against any shadowed surface.
+                    torso = Team(new Color(0.18f, 0.19f, 0.22f), 0.40f);
+                    helmet = Team(new Color(0.14f, 0.15f, 0.18f), 0.38f);
+                    vest = new Color(0.19f, 0.20f, 0.23f);
+                    sleeve = Team(new Color(0.20f, 0.21f, 0.25f), 0.36f);
+                    pants = new Color(0.18f, 0.19f, 0.22f);
                     break;
             }
         }

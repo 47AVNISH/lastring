@@ -105,9 +105,13 @@ namespace LastRing.Unity
             _mesh = new GameObject("mesh").transform;
             _mesh.SetParent(transform, false);
 
-            var dark = new Color(0.14f, 0.15f, 0.17f);      // boots, gloves, mask
-            var strapC = new Color(0.21f, 0.22f, 0.24f);
-            var packC = new Color(0.26f, 0.27f, 0.29f);
+            // Lifted from the original near-black values: at these levels the
+            // kit still reads as dark tactical gear, but it no longer collapses
+            // into a single silhouette the moment the sun is behind the player
+            // (the "I can't see my character" complaint).
+            var dark = new Color(0.23f, 0.24f, 0.27f);      // boots, gloves, mask
+            var strapC = new Color(0.31f, 0.32f, 0.35f);
+            var packC = new Color(0.37f, 0.38f, 0.41f);
 
             // ---- torso: hips -> abdomen -> chest, with a plate carrier and
             // a bright team stripe so the side reads at 40 m.
@@ -122,7 +126,7 @@ namespace LastRing.Unity
             AddCube(_mesh, "yoke", new Vector3(0f, 1.455f, 0f),
                 new Vector3(0.62f, 0.085f, 0.30f), gear);
             AddCube(_mesh, "chestStripe", new Vector3(0f, 1.39f, 0.185f),
-                new Vector3(0.50f, 0.055f, 0.025f), teamCol);
+                new Vector3(0.50f, 0.055f, 0.025f), teamCol, 0.40f);
             AddCube(_mesh, "plateL", new Vector3(-0.13f, 1.24f, 0.195f),
                 new Vector3(0.19f, 0.22f, 0.035f), teamDark);
             AddCube(_mesh, "plateR", new Vector3(0.13f, 1.24f, 0.195f),
@@ -133,9 +137,9 @@ namespace LastRing.Unity
                 new Vector3(0.47f, 0.06f, 0.31f),
                 Color.Lerp(baseCol, gear, 0.65f));
             AddCube(_mesh, "padL", new Vector3(-0.335f, 1.455f, 0f),
-                new Vector3(0.16f, 0.11f, 0.30f), teamDark);
+                new Vector3(0.16f, 0.11f, 0.30f), teamDark, 0.32f);
             AddCube(_mesh, "padR", new Vector3(0.335f, 1.455f, 0f),
-                new Vector3(0.16f, 0.11f, 0.30f), teamDark);
+                new Vector3(0.16f, 0.11f, 0.30f), teamDark, 0.32f);
 
             // Utility belt + three pouches (mag, medical, grenade).
             AddCube(_mesh, "belt", new Vector3(0f, 0.995f, 0f),
@@ -150,6 +154,12 @@ namespace LastRing.Unity
             // Backpack with straps + bedroll on top.
             AddCube(_mesh, "pack", new Vector3(0f, 1.29f, -0.27f),
                 new Vector3(0.34f, 0.40f, 0.17f), packC);
+            // Team plate on the pack: in third person the back is what the
+            // player stares at all match, so this is the single most useful
+            // surface for identification — it stays lit even when the sun is
+            // directly behind the operator.
+            AddCube(_mesh, "packPlate", new Vector3(0f, 1.30f, -0.362f),
+                new Vector3(0.27f, 0.29f, 0.02f), teamCol, 0.45f);
             AddCube(_mesh, "packRoll", new Vector3(0f, 1.52f, -0.25f),
                 new Vector3(0.29f, 0.10f, 0.14f), gear);
             AddCube(_mesh, "packStrapL", new Vector3(-0.13f, 1.30f, 0.188f),
@@ -168,7 +178,7 @@ namespace LastRing.Unity
             var helmet = AddSphere(_mesh, "helmet", new Vector3(0f, 1.715f, 0f),
                 new Vector3(0.46f, 0.33f, 0.47f), teamDark);
             AddCube(_mesh, "helmetBand", new Vector3(0f, 1.72f, 0f),
-                new Vector3(0.47f, 0.055f, 0.48f), teamCol);
+                new Vector3(0.47f, 0.055f, 0.48f), teamCol, 0.42f);
             AddCube(_mesh, "helmetBrim", new Vector3(0f, 1.655f, 0.19f),
                 new Vector3(0.44f, 0.04f, 0.13f), teamDark);
             AddCube(_mesh, "visor", new Vector3(0f, 1.665f, 0.20f),
@@ -284,21 +294,22 @@ namespace LastRing.Unity
         /* ---------------- primitive helpers ---------------- */
 
         private static Transform AddCube(Transform parent, string name, Vector3 pos,
-            Vector3 scale, Color c)
+            Vector3 scale, Color c, float glow = 0f)
         {
             return AddPart(parent, PrimitiveType.Cube, name, pos, scale, c,
-                Quaternion.identity);
+                Quaternion.identity, glow);
         }
 
         private static Transform AddSphere(Transform parent, string name, Vector3 pos,
             Vector3 scale, Color c)
         {
             return AddPart(parent, PrimitiveType.Sphere, name, pos, scale, c,
-                Quaternion.identity);
+                Quaternion.identity, 0f);
         }
 
         private static Transform AddPart(Transform parent, PrimitiveType type,
-            string name, Vector3 pos, Vector3 scale, Color c, Quaternion rot)
+            string name, Vector3 pos, Vector3 scale, Color c, Quaternion rot,
+            float glow = 0f)
         {
             var go = GameObject.CreatePrimitive(type);
             Destroy(go.GetComponent<Collider>()); // decorative only
@@ -307,7 +318,8 @@ namespace LastRing.Unity
             go.transform.localPosition = pos;
             go.transform.localRotation = rot;
             go.transform.localScale = scale;
-            go.GetComponent<Renderer>().sharedMaterial = Fx.Std(c);
+            go.GetComponent<Renderer>().sharedMaterial =
+                glow > 0f ? Fx.Glow(c, glow) : Fx.Std(c);
             return go.transform;
         }
 

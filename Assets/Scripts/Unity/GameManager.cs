@@ -307,9 +307,11 @@ namespace LastRing.Unity
             Discovery.StartListening();
 
             // Skybox-driven ambient: the sky colours every surface softly
-            // (PUBGM/CODM look) instead of a flat grey fill.
+            // (PUBGM/CODM look) instead of a flat grey fill. 1.15 rather
+            // than 1.0 keeps shadow-side surfaces legible without washing
+            // the sunlit ones out.
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Skybox;
-            RenderSettings.ambientIntensity = 1.0f;
+            RenderSettings.ambientIntensity = 1.15f;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.Exponential;
             RenderSettings.fogDensity = 0.0045f;
@@ -347,7 +349,7 @@ namespace LastRing.Unity
                 skyMat.SetFloat("_SunSize", 0.035f);
                 skyMat.SetFloat("_SunSizeConvergence", 3.5f);
                 skyMat.SetFloat("_AtmosphereThickness", 1.15f);
-                skyMat.SetFloat("_Exposure", 1.05f);
+                skyMat.SetFloat("_Exposure", 1.16f);
                 skyMat.SetColor("_SkyTint", new Color(0.55f, 0.66f, 0.82f));
                 skyMat.SetColor("_GroundColor", new Color(0.36f, 0.40f, 0.34f));
                 RenderSettings.skybox = skyMat;
@@ -366,7 +368,9 @@ namespace LastRing.Unity
             // Shadow on/off and the MSAA level are user settings — the
             // Settings.Load() call right after this method applies them.
             QualitySettings.shadowDistance = Application.isMobilePlatform ? 70f : 110f;
-            QualitySettings.shadowResolution = ShadowResolution.Medium;
+            QualitySettings.shadowResolution = Application.isMobilePlatform
+                ? ShadowResolution.Medium        // phones pay per texel
+                : ShadowResolution.High;
             QualitySettings.vSyncCount = 0;
 
             if (FindFirstObjectByType<Light>() == null)
@@ -374,14 +378,29 @@ namespace LastRing.Unity
                 var sun = new GameObject("Sun");
                 var light = sun.AddComponent<Light>();
                 light.type = LightType.Directional;
-                light.intensity = 1.15f;
+                light.intensity = 1.3f;
                 light.color = new Color(1f, 0.955f, 0.88f);
                 light.shadows = LightShadows.Soft;      // CODM-style soft contact shadows
-                light.shadowStrength = 0.82f;
+                light.shadowStrength = 0.92f;
                 light.shadowBias = 0.035f;
                 light.shadowNormalBias = 0.35f;
                 sun.transform.rotation = Quaternion.Euler(52f, -38f, 0f);
             }
+
+            // Camera fill — a soft, shadowless light that rides the camera so
+            // whatever faces the player is lit. The sun alone leaves the
+            // operator as a pure silhouette whenever it is behind them, which
+            // is most of a match; this is the fix for "I can't see my
+            // character". It casts no shadows, so the cost is one extra
+            // directional term per pixel.
+            var fillGo = new GameObject("FillLight");
+            fillGo.transform.SetParent(cam.transform, false);
+            fillGo.transform.localRotation = Quaternion.Euler(26f, 0f, 0f);
+            var fill = fillGo.AddComponent<Light>();
+            fill.type = LightType.Directional;
+            fill.intensity = Application.isMobilePlatform ? 0.30f : 0.34f;
+            fill.color = new Color(0.80f, 0.87f, 1f);   // cool sky bounce
+            fill.shadows = LightShadows.None;
         }
 
         private void OnDestroy()
