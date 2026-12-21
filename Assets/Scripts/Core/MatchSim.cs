@@ -97,6 +97,7 @@ namespace LastRing.Core
         // Server-side movement helpers
         public float VelY;
         public bool Grounded = true;
+        public byte Stance;              // 0 = stand, 1 = crouch, 2 = prone
 
         public void ResetForMatch(float x, float z, Team team)
         {
@@ -117,6 +118,7 @@ namespace LastRing.Core
             SpawnProtect = Rules.RespawnProtectSec;
             FireCooldown = 0f;
             ReloadTimer = 0f;
+            Stance = 0;
             Kills = 0; Deaths = 0;
             DamageDealt = 0f;
             VelY = 0f;

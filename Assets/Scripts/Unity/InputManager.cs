@@ -62,6 +62,9 @@ namespace LastRing.Unity
         public static float ScoreR => HudConfig.Radius((int)HudCtrl.Score);
         public static float PauseR => HudConfig.Radius((int)HudCtrl.Pause);
         public static float FppR => HudConfig.Radius((int)HudCtrl.Fpp);
+        public static float CrouchR => HudConfig.Radius((int)HudCtrl.Crouch);
+        public static float ProneR => HudConfig.Radius((int)HudCtrl.Prone);
+        public static float ShoulderR => HudConfig.Radius((int)HudCtrl.Shoulder);
 
         public static Vector2 FirePos => HudConfig.Pos((int)HudCtrl.Fire);
         public static Vector2 JumpPos => HudConfig.Pos((int)HudCtrl.Jump);
@@ -82,6 +85,9 @@ namespace LastRing.Unity
         // move them out from under the K/D circle or wherever they prefer.
         public static Vector2 PausePos => HudConfig.Pos((int)HudCtrl.Pause);
         public static Vector2 FppPos => HudConfig.Pos((int)HudCtrl.Fpp);
+        public static Vector2 CrouchPos => HudConfig.Pos((int)HudCtrl.Crouch);
+        public static Vector2 PronePos => HudConfig.Pos((int)HudCtrl.Prone);
+        public static Vector2 ShoulderPos => HudConfig.Pos((int)HudCtrl.Shoulder);
 
         // Pause-menu rows. Must match HUD.DrawPause exactly; hit-tested in
         // InputManager so the menu stays usable even if IMGUI's canvas is
@@ -116,7 +122,10 @@ namespace LastRing.Unity
                 || (gui - AimPos).sqrMagnitude <= AimR * AimR
                 || (gui - ScorePos).sqrMagnitude <= ScoreR * ScoreR
                 || (gui - PausePos).sqrMagnitude <= PauseR * PauseR
-                || (gui - FppPos).sqrMagnitude <= FppR * FppR;
+                || (gui - FppPos).sqrMagnitude <= FppR * FppR
+                || (gui - CrouchPos).sqrMagnitude <= CrouchR * CrouchR
+                || (gui - PronePos).sqrMagnitude <= ProneR * ProneR
+                || (gui - ShoulderPos).sqrMagnitude <= ShoulderR * ShoulderR;
         }
 
         // Movement stick zone: left 45% of the screen, below 35% from top.
@@ -171,6 +180,9 @@ namespace LastRing.Unity
         public static bool AbilityQueued;  // C key / ability button press
         public static int StreakQueued = -1; // Alpha6-8 / streak tile press
         public static bool FppQueued;      // V key: TPP/FPP view toggle
+        public static bool CrouchQueued;   // Ctrl / CROUCH button (toggle stance)
+        public static bool ProneQueued;    // Z / PRONE button (toggle stance)
+        public static bool ShoulderSwap;   // T / SHOULDER button (camera side)
         public static bool PauseQueued;    // touch pause button press
         public static int PauseChoice;     // pause menu: 1 resume / 2 settings / 3 leave / 4 customize
         // HUD layout edit mode (opened from pause). Turning it off drops any
@@ -256,6 +268,9 @@ namespace LastRing.Unity
             StreakQueued = -1;
             PauseQueued = false;
             FppQueued = false;
+            CrouchQueued = false;
+            ProneQueued = false;
+            ShoulderSwap = false;
             PauseChoice = 0;
             HudEditChoice = 0;
             _moveTouchId = -1;
@@ -308,6 +323,7 @@ namespace LastRing.Unity
                 AbilityQueued = false;
                 StreakQueued = -1;
                 FppQueued = false;
+                CrouchQueued = ProneQueued = false;
                 PauseQueued = false;
                 // Pause ate the gesture mid-touch: drop every tracked finger
                 // so the menu close can't resume a stale drag (which left the
@@ -365,6 +381,10 @@ namespace LastRing.Unity
             if (Input.GetKeyDown(KeyCode.E)) EnterQueued = true;
             if (Input.GetKeyDown(KeyCode.C)) AbilityQueued = true; // class ability
             if (Input.GetKeyDown(KeyCode.V)) FppQueued = true;     // TPP/FPP view
+            if (Input.GetKeyDown(KeyCode.LeftControl) || Input.GetKeyDown(KeyCode.RightControl))
+                CrouchQueued = true;                               // crouch toggle
+            if (Input.GetKeyDown(KeyCode.Z)) ProneQueued = true;   // prone toggle
+            if (Input.GetKeyDown(KeyCode.T)) ShoulderSwap = !ShoulderSwap; // camera side
             // Buy menu: keys 1-5 map straight into the offers array.
             for (int i = 0; i < Rules.BuyOffers.Length; i++)
                 if (Input.GetKeyDown(KeyCode.Alpha1 + i)) BuyQueued = i;
@@ -731,6 +751,12 @@ namespace LastRing.Unity
                             PauseQueued = true;
                         else if ((gui - HudLayout.FppPos).sqrMagnitude <= HudLayout.FppR * HudLayout.FppR)
                             FppQueued = true;
+                        else if ((gui - HudLayout.CrouchPos).sqrMagnitude <= HudLayout.CrouchR * HudLayout.CrouchR)
+                            CrouchQueued = true;
+                        else if ((gui - HudLayout.PronePos).sqrMagnitude <= HudLayout.ProneR * HudLayout.ProneR)
+                            ProneQueued = true;
+                        else if ((gui - HudLayout.ShoulderPos).sqrMagnitude <= HudLayout.ShoulderR * HudLayout.ShoulderR)
+                            ShoulderSwap = !ShoulderSwap;
                         continue;
                     }
 

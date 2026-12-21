@@ -30,6 +30,9 @@ namespace LastRing.Unity
         public bool Downed;
         public byte BleedPct;           // % of bleed time left
         public byte RevivePct;          // % revive channel done
+        public byte Stance;             // 0 stand, 1 crouch, 2 prone (flags 64/128)
+        private CapsuleCollider _hitCol;
+        private float _poseCrouch, _poseProne;
         public byte ClassId;            // PlayerClass (v7, from snapshots)
         public float AbilityCd;         // seconds of cooldown left
         public float AbilityT;          // seconds of active effect left
@@ -271,6 +274,7 @@ namespace LastRing.Unity
                 col.center = new Vector3(0f, 0.9f, 0f);
                 col.radius = 0.4f;
                 col.height = 1.8f;
+                _hitCol = col;
                 SetLayerRecursive(gameObject, 8);
             }
             else
@@ -955,28 +959,73 @@ namespace LastRing.Unity
             // collapse reads as an animation, not a snap). The hit flinch is
             // folded into the same target so the two can't fight each other.
             bool poseDown = Downed;
-            Quaternion want = poseDown ? Quaternion.Euler(-82f, 0f, 0f)
-                                       : Quaternion.identity;
+            // Stance blend weights (smoothed): crouch folds the operator into
+            // a squat, prone lays the body flat along +forward.
+            float kc = Stance == 1 ? 1f : 0f;
+            float kp = Stance == 2 ? 1f : 0f;
+            if (poseDown) { kc = 0f; kp = 0f; }
+            _poseCrouch = Mathf.MoveTowards(_poseCrouch, kc, dt * 7f);
+            _poseProne = Mathf.MoveTowards(_poseProne, kp, dt * 7f);
+
+            Quaternion want;
+            if (poseDown) want = Quaternion.Euler(-82f, 0f, 0f);
+            else if (_poseProne > 0.001f)
+                want = Quaternion.Slerp(Quaternion.Euler(6f * _poseCrouch, 0f, 0f),
+                    Quaternion.Euler(82f, 0f, 0f), _poseProne);
+            else want = Quaternion.Euler(6f * _poseCrouch, 0f, 0f);
             if (_flinch > 0f)
                 want *= Quaternion.Euler(-9f * Mathf.Clamp01(_flinch), 0f, 0f);
             _mesh.localRotation = Quaternion.Slerp(_mesh.localRotation, want,
                 Mathf.Clamp01(dt * 10f));
 
+            // Body height: crouch squats 0.41 m lower (the legs fold so the
+            // boots stay on the ground), prone drops near the floor. The
+            // remote idle bob rides on top instead of overwriting y.
+            float wantY = Mathf.Lerp(0f, -0.41f, _poseCrouch);
+            wantY = Mathf.Lerp(wantY, -0.02f, _poseProne);
+            if (!IsLocal && !poseDown) wantY += Mathf.Sin(Time.time * 2f) * 0.02f;
+            var lp = _mesh.localPosition;
+            lp.x = 0f; lp.z = 0f;
+            lp.y = Mathf.Lerp(lp.y, wantY, Mathf.Clamp01(dt * 12f));
+            _mesh.localPosition = lp;
+
+            // Hit capsule follows the stance so a crouched or prone body is
+            // genuinely harder to hit (and a prone body's capsule lies along
+            // +forward where the mesh is drawn).
+            if (_hitCol != null)
+            {
+                float th = Stance == 2 ? 1.7f : Stance == 1 ? Rules.CrouchHeight : Rules.StandHeight;
+                int dir = Stance == 2 ? 2 : 1;
+                Vector3 cc = Stance == 2 ? new Vector3(0f, 0.30f, 0.80f)
+                    : new Vector3(0f, th * 0.5f, 0f);
+                float cr = Stance == 2 ? 0.32f : 0.4f;
+                _hitCol.direction = dir;
+                _hitCol.height = Mathf.MoveTowards(_hitCol.height, th, dt * 7f);
+                _hitCol.center = Vector3.MoveTowards(_hitCol.center, cc, dt * 4f);
+                _hitCol.radius = Mathf.MoveTowards(_hitCol.radius, cr, dt * 4f);
+            }
+
             // Walk cycle from actual motion — works for the local controller
-            // and for snapshot-interpolated remotes alike.
-            float swing = Mathf.Clamp01(_speed / 5f);
+            // and for snapshot-interpolated remotes alike. Stances damp the
+            // swing: a squat shuffles, a prone body crawls.
+            float swing = Mathf.Clamp01(_speed / 5f)
+                          * (1f - _poseCrouch * 0.5f) * (1f - _poseProne * 0.75f);
             _walkPhase += dt * (4f + _speed * 1.7f);
             float ang = Mathf.Sin(_walkPhase) * 42f * swing;
-            if (_legL != null) _legL.localRotation = Quaternion.Euler(ang, 0f, 0f);
-            if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang, 0f, 0f);
+            // Crouch folds both legs into a squat: thighs forward (negative
+            // X), knees folded back (positive X).
+            float squatThigh = -78f * _poseCrouch;
+            float squatKnee = 112f * _poseCrouch;
+            if (_legL != null) _legL.localRotation = Quaternion.Euler(ang + squatThigh, 0f, 0f);
+            if (_legR != null) _legR.localRotation = Quaternion.Euler(-ang + squatThigh, 0f, 0f);
             // Knees bend backward only: locked through mid-stance, a deep
             // flex at mid-swing so the boot never scuffs, a little give at
             // heel strike and toe-off. The right knee runs a half-phase
             // behind the left so each leg bends on ITS forward swing.
             float kneeL = Mathf.Max(0f, 10f - 55f * Mathf.Cos(_walkPhase)) * swing;
             float kneeR = Mathf.Max(0f, 10f + 55f * Mathf.Cos(_walkPhase)) * swing;
-            if (_kneeL != null) _kneeL.localRotation = Quaternion.Euler(kneeL, 0f, 0f);
-            if (_kneeR != null) _kneeR.localRotation = Quaternion.Euler(kneeR, 0f, 0f);
+            if (_kneeL != null) _kneeL.localRotation = Quaternion.Euler(kneeL + squatKnee, 0f, 0f);
+            if (_kneeR != null) _kneeR.localRotation = Quaternion.Euler(kneeR + squatKnee, 0f, 0f);
 
             // Two-handed weapon hold. Weights ease so aim / sprint / reload
             // never snap; remotes take ADS from the snapshot flag (32) and
@@ -1020,14 +1069,17 @@ namespace LastRing.Unity
             if (_armL != null) _armL.localRotation = Quaternion.Euler(lX + armSwing, lY, lZ);
             if (_elbowR != null) _elbowR.localRotation = Quaternion.Euler(rE, 0f, 0f);
             if (_elbowL != null) _elbowL.localRotation = Quaternion.Euler(lE, 0f, 0f);
+        }
 
-            // Idle bob for remote players so they don't look frozen.
-            if (!IsLocal && !poseDown && _mesh != null)
-            {
-                var lp = _mesh.localPosition;
-                lp.y = Mathf.Sin(Time.time * 2f) * 0.02f;
-                _mesh.localPosition = lp;
-            }
+        /// <summary>Does a bullet impact at <paramref name="worldHit"/> count
+        /// as a headshot against this body in its current stance? Standing and
+        /// crouched use the familiar height rule; a prone body lies along
+        /// +forward, so its head is the far end of the capsule.</summary>
+        public bool IsHeadshot(Vector3 worldHit)
+        {
+            Vector3 d = worldHit - transform.position;
+            if (Stance == 2) return Vector3.Dot(d, transform.forward) > 1.25f;
+            return d.y >= (Stance == 1 ? 1.0f : 1.45f);
         }
 
         public void FlashDamage()
@@ -1044,6 +1096,9 @@ namespace LastRing.Unity
             Downed = false;
             BleedPct = 0;
             RevivePct = 0;
+            Stance = 0;
+            _poseCrouch = 0f;
+            _poseProne = 0f;
             _flinch = 0f;
             _deathT = 0f;
             Teleport(x, y, z, yaw);

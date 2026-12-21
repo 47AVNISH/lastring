@@ -387,6 +387,22 @@ namespace LastRing.Core
         public const float SprintMultiplier = 1.45f;
         public const float JumpSpeed = 7.0f;
         public const float Gravity = 18f;
+
+        // Stances (protocol 12): crouch and prone trade speed for a lower
+        // profile — harder to hit, tighter spread. Heights drive the local
+        // CharacterController and the remote hit capsule alike.
+        public const float StandHeight = 1.8f;
+        public const float CrouchHeight = 1.25f;
+        public const float ProneHeight = 0.75f;
+        public const float CrouchSpeedMult = 0.55f;
+        public const float ProneSpeedMult = 0.30f;
+        public const float CrouchSpreadMult = 0.85f;
+        public const float ProneSpreadMult = 0.65f;
+        // Vault: a low obstacle in front (top between MinRise and MaxRise above
+        // the feet) is climbed over with the jump button.
+        public const float VaultMinRise = 0.45f;
+        public const float VaultMaxRise = 1.35f;
+        public const float VaultTime = 0.30f;
         public const float PlayerHeight = 1.8f;
         public const float PlayerRadius = 0.4f;
         public const float RespawnProtectSec = 2.5f;   // spawn shield after respawn
@@ -632,7 +648,7 @@ namespace LastRing.Core
         public const float InterpDelay = 0.10f;        // remote-player buffer
         public const float SnapshotPeriod = 1f / SnapshotHz;
         public const float ClientTimeout = 6f;
-        public const int ProtocolVersion = 11;        // v11: loadout + killstreak fields
+        public const int ProtocolVersion = 12;        // v12: stance in ClientState + snapshot flags
         public const string GameName = "LastRing";
     }
 

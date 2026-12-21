@@ -12,7 +12,7 @@ namespace LastRing.Unity
         public enum Kind
         {
             Fire, Jump, Reload, Swap, Grenade, Medkit, Revive, Enter,
-            Ability, Aim, Score, Pause, View,
+            Ability, Aim, Score, Pause, View, Crouch, Prone, Shoulder,
         }
 
         private const int Size = 64;
@@ -180,6 +180,27 @@ namespace LastRing.Unity
                         float lens = Ring(u, v, 0.5f, 0.46f, 0.19f, 0.05f);
                         return Max(Mathf.Max(0f, body - hole), lens);
                     }
+
+                case Kind.Crouch:
+                    // Chevron pointing down onto a ground line: "duck down".
+                    return Max(
+                        Seg(u, v, 0.20f, 0.74f, 0.50f, 0.44f, 0.075f),
+                        Seg(u, v, 0.50f, 0.44f, 0.80f, 0.74f, 0.075f),
+                        Box(u, v, 0.16f, 0.16f, 0.84f, 0.26f));
+
+                case Kind.Prone:
+                    // Low horizontal figure: body bar + head at the far end.
+                    return Max(
+                        Box(u, v, 0.12f, 0.24f, 0.70f, 0.38f),
+                        Box(u, v, 0.66f, 0.28f, 0.78f, 0.40f),
+                        Circle(u, v, 0.82f, 0.44f, 0.13f));
+
+                case Kind.Shoulder:
+                    // Double-headed arrow: flip the camera to the other shoulder.
+                    return Max(
+                        Box(u, v, 0.26f, 0.43f, 0.74f, 0.57f),
+                        Tri(u, v, 0.74f, 0.32f, 0.74f, 0.68f, 0.94f, 0.50f),
+                        Tri(u, v, 0.26f, 0.32f, 0.26f, 0.68f, 0.06f, 0.50f));
             }
             return 0f;
         }

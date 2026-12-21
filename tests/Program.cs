@@ -231,12 +231,12 @@ namespace LastRing.Tests
 
         private static void TestProtoClientState()
         {
-            var bytes = Proto.ClientState(1.5f, 0f, -20.25f, 45f, -10f, true, false, 1, true);
+            var bytes = Proto.ClientState(1.5f, 0f, -20.25f, 45f, -10f, true, false, 1, true, 1);
             var (type, payload) = OneMessage(bytes);
             AssertEq(Msg.ClientState, type, "type");
             Proto.ReadClientState(payload, out float x, out float y, out float z,
                 out float yaw, out float pitch, out bool grounded, out bool moving,
-                out byte slot, out bool aiming);
+                out byte slot, out bool aiming, out byte stance);
             AssertNear(1.5f, x, 1e-6f, "x");
             AssertNear(0f, y, 1e-6f, "y");
             AssertNear(-20.25f, z, 1e-6f, "z");
@@ -245,6 +245,7 @@ namespace LastRing.Tests
             Assert(grounded && !moving, "flags");
             Assert(aiming, "aiming flag");
             AssertEq((byte)1, slot, "active slot");
+            AssertEq((byte)1, stance, "stance (crouch)");
         }
 
         private static void TestProtoFire()

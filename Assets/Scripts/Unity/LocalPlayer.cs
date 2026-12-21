@@ -67,9 +67,25 @@ namespace LastRing.Unity
 
         /// <summary>Full-speed sprint: stick pushed to the rim (touch) or
         /// Shift (desktop) while on foot, moving and not aiming. Drives the
-        /// camera FOV kick, the lowered weapon pose and faster footsteps.</summary>
+        /// camera FOV kick, the lowered weapon pose and faster footsteps.
+        /// Crouched or prone never sprints.</summary>
         public bool Sprinting => !Driving && !DisplayDowned && Grounded && Moving
-                                 && InputManager.Sprint && !Aiming;
+                                 && InputManager.Sprint && !Aiming && Stance == 0;
+
+        // Stance (protocol 12): 0 stand, 1 crouch, 2 prone. Local prediction;
+        // the host mirrors it into PlayerState.Stance so it rides snapshots.
+        public byte Stance;
+        public bool Crouched => Stance == 1;
+        public bool Prone => Stance == 2;
+
+        /// <summary>First-person camera eye height for the current stance.</summary>
+        public float EyeHeight => Stance == 2 ? 0.55f : Stance == 1 ? 1.05f : 1.62f;
+
+        // Vault (jump against a low obstacle): a short scripted arc over the
+        // top; the CharacterController is off while it plays.
+        private bool _vaulting;
+        private float _vaultT;
+        private Vector3 _vaultFrom, _vaultTo;
 
         /// <summary>True while riding a vehicle: the hull owns the transform,
         /// so locomotion is suspended and only free-look/cooldowns run.</summary>
@@ -102,9 +118,9 @@ namespace LastRing.Unity
             lp.Team = team;
 
             var cc = go.AddComponent<CharacterController>();
-            cc.height = 1.8f;
+            cc.height = Rules.StandHeight;
             cc.radius = 0.4f;
-            cc.center = new Vector3(0f, 0.9f, 0f);
+            cc.center = new Vector3(0f, Rules.StandHeight * 0.5f, 0f);
             cc.slopeLimit = 50f;
             cc.stepOffset = 0.35f;
             lp.Ctrl = cc;
@@ -151,6 +167,9 @@ namespace LastRing.Unity
                 Grounded = true;
                 Moving = false;
                 InputManager.JumpQueued = false;
+                InputManager.CrouchQueued = false;
+                InputManager.ProneQueued = false;
+                if (Stance != 0) { Stance = 0; RefreshCapsule(); }
                 if (FireCooldown > 0f) FireCooldown -= dt;
                 if (ReloadLeft > 0f)
                 {
@@ -161,16 +180,33 @@ namespace LastRing.Unity
                 return;
             }
 
+            // Vault mid-flight: the arc owns the transform until it lands.
+            if (_vaulting) { TickVault(dt); return; }
+
+            // Stance toggles. A downed player crawls at a fixed stance.
+            bool downed = DisplayDowned;
+            if (downed) { if (Stance != 0) { Stance = 0; RefreshCapsule(); } }
+            else
+            {
+                if (InputManager.CrouchQueued) OnCrouchPressed();
+                if (InputManager.ProneQueued) OnPronePressed();
+            }
+            InputManager.CrouchQueued = false;
+            InputManager.ProneQueued = false;
+
             // Locomotion — downed players crawl (DBNO), no sprint, no jump.
             Vector2 move = InputManager.Move;
-            bool downed = DisplayDowned;
             // Sprinter SLIPSTREAM: ×speed for the active window (the state
             // rides snapshots, so host and client agree to ±50 ms).
             float boost = !downed && DisplayAbilityT > 0f
                 && DisplayClass == (byte)PlayerClass.Sprinter
                 ? Rules.SlipstreamMult : 1f;
+            float stanceMult = Stance == 1 ? Rules.CrouchSpeedMult
+                : Stance == 2 ? Rules.ProneSpeedMult : 1f;
+            bool sprinting = InputManager.Sprint && Stance == 0;
             float speed = downed ? Rules.DownedSpeed
-                : Rules.PlayerSpeed * (InputManager.Sprint ? Rules.SprintMultiplier : 1f) * boost;
+                : Rules.PlayerSpeed * (sprinting ? Rules.SprintMultiplier : 1f)
+                  * stanceMult * boost;
             Vector3 wish = (Quaternion.Euler(0f, Yaw, 0f) * new Vector3(move.x, 0f, move.y)) * speed;
 
             Vector3 flat = new Vector3(_vel.x, 0f, _vel.z);
@@ -182,8 +218,17 @@ namespace LastRing.Unity
             Grounded = Ctrl.isGrounded || _groundProbe;
             if (Grounded && !wasGrounded && _vel.y < -4f) LandImpact = -_vel.y;
             if (Grounded && _vel.y < 0f) _vel.y = -2f;
-            if (InputManager.JumpQueued && Grounded && !downed) _vel.y = Rules.JumpSpeed;
+            if (InputManager.JumpQueued && Grounded && !downed)
+            {
+                // Jump from a stance stands up (prone -> crouch -> stand) if
+                // there is headroom; standing, it vaults a low obstacle or
+                // jumps normally.
+                if (Stance == 1) { if (CanStand()) SetStance(0); }
+                else if (Stance == 2) SetStance(1);
+                else if (!TryVault()) _vel.y = Rules.JumpSpeed;
+            }
             InputManager.JumpQueued = false;
+            if (_vaulting) return;
             _vel.y -= Rules.Gravity * dt;
 
             Ctrl.Move(_vel * dt);
@@ -230,6 +275,114 @@ namespace LastRing.Unity
             {
                 if (Moving) MedkitLeft = 0f; // mirrors the sim's cancel rule
                 else MedkitLeft -= dt;
+            }
+        }
+
+        /// <summary>Change stance (0 stand / 1 crouch / 2 prone). Standing up is
+        /// refused when something solid is directly overhead so the resized
+        /// capsule never clips into a roof or doorway lintel.</summary>
+        private void SetStance(byte s)
+        {
+            if (s == Stance) return;
+            if (s == 0 && !CanStand()) return;
+            Stance = s;
+            RefreshCapsule();
+        }
+
+        private void OnCrouchPressed()
+        {
+            if (Stance == 0) SetStance(1);
+            else if (Stance == 1) SetStance(0);
+            else SetStance(1);
+        }
+
+        private void OnPronePressed()
+        {
+            if (Stance == 2) SetStance(0);
+            else SetStance(2);
+        }
+
+        /// <summary>Resize the CharacterController for the current stance; the
+        /// feet stay at the transform origin, so only height/centre change.</summary>
+        private void RefreshCapsule()
+        {
+            if (Ctrl == null) return;
+            float h = Stance == 2 ? Rules.ProneHeight
+                : Stance == 1 ? Rules.CrouchHeight : Rules.StandHeight;
+            Ctrl.height = h;
+            Ctrl.center = new Vector3(0f, h * 0.5f, 0f);
+        }
+
+        /// <summary>Is there room for a full-height standing capsule here?</summary>
+        private bool CanStand()
+        {
+            float r = Ctrl.radius - 0.02f;
+            Vector3 p = transform.position;
+            const int mask = ~((1 << 8) | (1 << 9));
+            return !Physics.CheckCapsule(p + Vector3.up * (r + 0.05f),
+                p + Vector3.up * (Rules.StandHeight - r), r, mask,
+                QueryTriggerInteraction.Ignore);
+        }
+
+        /// <summary>Vault a low obstacle directly ahead: a wall at waist height
+        /// whose clear top sits between VaultMinRise and VaultMaxRise above
+        /// the feet. Returns true when the arc started.</summary>
+        private bool TryVault()
+        {
+            if (Stance != 0 || Ctrl == null) return false;
+            const int mask = ~((1 << 8) | (1 << 9));
+            Vector3 fwd = Quaternion.Euler(0f, Yaw, 0f) * Vector3.forward;
+            Vector3 p = transform.position;
+            if (!Physics.Raycast(p + Vector3.up * 0.55f, fwd, out var wall, 1.05f,
+                    mask, QueryTriggerInteraction.Ignore))
+                return false;
+            Vector3 over = wall.point + fwd * 0.35f;
+            if (!Physics.Raycast(new Vector3(over.x, p.y + 1.6f, over.z), Vector3.down,
+                    out var top, 1.9f, mask, QueryTriggerInteraction.Ignore))
+                return false;
+            float rise = top.point.y - p.y;
+            if (rise < Rules.VaultMinRise || rise > Rules.VaultMaxRise) return false;
+            Vector3 land = new Vector3(over.x + fwd.x * 0.25f,
+                top.point.y + Ctrl.skinWidth + 0.02f, over.z + fwd.z * 0.25f);
+            // Standing room on top: reject a ledge with a wall or roof above.
+            if (Physics.CheckCapsule(land + Vector3.up * 0.45f,
+                    land + Vector3.up * (Rules.StandHeight - 0.4f), 0.32f, mask,
+                    QueryTriggerInteraction.Ignore))
+                return false;
+            _vaultFrom = p;
+            _vaultTo = land;
+            _vaultT = 0f;
+            _vaulting = true;
+            _vel = Vector3.zero;
+            Ctrl.enabled = false;
+            return true;
+        }
+
+        private void TickVault(float dt)
+        {
+            _vaultT += dt;
+            float k = Mathf.Clamp01(_vaultT / Rules.VaultTime);
+            float ky = Mathf.SmoothStep(0f, 1f, k);
+            float kh = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(k * 1.5f));
+            Vector3 pos = Vector3.Lerp(_vaultFrom, _vaultTo, kh);
+            pos.y = Mathf.Lerp(_vaultFrom.y, _vaultTo.y, ky)
+                    + Mathf.Sin(k * Mathf.PI) * 0.22f;
+            transform.position = pos;
+            transform.rotation = Quaternion.Euler(0f, Yaw, 0f);
+            Moving = true;
+            if (FireCooldown > 0f) FireCooldown -= dt;
+            if (ReloadLeft > 0f)
+            {
+                ReloadLeft -= dt;
+                if (ReloadLeft <= 0f) FinishReloadPrediction();
+            }
+            if (k >= 1f)
+            {
+                _vaulting = false;
+                Ctrl.enabled = true;
+                transform.position = _vaultTo;
+                _groundProbe = false;
+                _vel = Vector3.zero;
             }
         }
 
@@ -427,6 +580,9 @@ namespace LastRing.Unity
             Yaw = yaw;
             transform.rotation = Quaternion.Euler(0f, yaw, 0f);
             _vel = Vector3.zero;
+            _vaulting = false;
+            Stance = 0;
+            RefreshCapsule();
             Visual.Teleport(x, y, z, yaw);
         }
 
@@ -439,6 +595,10 @@ namespace LastRing.Unity
             RevivePctOnMe = 0;
             ReviveTargetId = -1;
             _vel = Vector3.zero;
+            _vaulting = false;
+            if (Ctrl != null && !Ctrl.enabled) Ctrl.enabled = true;
+            Stance = 0;
+            RefreshCapsule();
         }
 
         public void SetAliveAt(float x, float y, float z, float yaw)

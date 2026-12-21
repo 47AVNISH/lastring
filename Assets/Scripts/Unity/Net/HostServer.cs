@@ -342,13 +342,14 @@ namespace LastRing.Unity.Net
                 case Msg.ClientState:
                     Proto.ReadClientState(p, out float x, out float y, out float z,
                         out float yaw, out float pitch, out bool grounded, out bool moving,
-                        out byte slot, out bool aiming);
+                        out byte slot, out bool aiming, out byte stance);
                     // A rider's position is derived from the hull each sim
                     // step — only their free-look comes from the wire.
                     if (!c.Ps.InVehicle)
                     {
                         c.Ps.X = x; c.Ps.Y = y; c.Ps.Z = z;
                         c.Ps.Grounded = grounded; c.Ps.Moving = moving;
+                        c.Ps.Stance = stance;
                     }
                     c.Ps.Yaw = yaw; c.Ps.Pitch = pitch;
                     c.Ps.Aiming = aiming;

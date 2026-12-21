@@ -219,7 +219,8 @@ namespace LastRing.Core
         /* ---------------- ClientState ---------------- */
 
         public static byte[] ClientState(float x, float y, float z, float yaw,
-            float pitch, bool grounded, bool moving, byte activeSlot, bool aiming)
+            float pitch, bool grounded, bool moving, byte activeSlot, bool aiming,
+            byte stance = 0)
         {
             var w = new ByteWriter();
             w.F32(x); w.F32(y); w.F32(z);
@@ -228,6 +229,8 @@ namespace LastRing.Core
             if (grounded) flags |= 1;
             if (moving) flags |= 2;
             if (aiming) flags |= 4;      // ADS: mirrored to snapshots as 32
+            if (stance == 1) flags |= 8; // crouch: mirrored as 64
+            else if (stance == 2) flags |= 16; // prone: mirrored as 128
             w.U8(flags);
             w.U8(activeSlot);
             return Frame(Msg.ClientState, w);
@@ -235,7 +238,7 @@ namespace LastRing.Core
 
         public static void ReadClientState(byte[] p, out float x, out float y, out float z,
             out float yaw, out float pitch, out bool grounded, out bool moving,
-            out byte activeSlot, out bool aiming)
+            out byte activeSlot, out bool aiming, out byte stance)
         {
             var r = new ByteReader(p);
             x = r.F32(); y = r.F32(); z = r.F32();
@@ -244,6 +247,7 @@ namespace LastRing.Core
             grounded = (flags & 1) != 0;
             moving = (flags & 2) != 0;
             aiming = (flags & 4) != 0;
+            stance = (flags & 16) != 0 ? (byte)2 : (flags & 8) != 0 ? (byte)1 : (byte)0;
             activeSlot = r.U8();
         }
 
@@ -333,7 +337,8 @@ namespace LastRing.Core
         // SnapPlayer.Flags bits (one place, so the wire snapshot and the host's
         // exact remote updates can never disagree).
         public const byte FlagAlive = 1, FlagGrounded = 2, FlagMoving = 4,
-            FlagProtected = 8, FlagDowned = 16, FlagAiming = 32;
+            FlagProtected = 8, FlagDowned = 16, FlagAiming = 32,
+            FlagCrouch = 64, FlagProne = 128;
 
         public static byte SnapFlags(PlayerState p)
         {
@@ -344,8 +349,14 @@ namespace LastRing.Core
             if (p.SpawnProtect > 0f) f |= FlagProtected;
             if (p.Downed) f |= FlagDowned;
             if (p.Aiming) f |= FlagAiming;
+            if (p.Stance == 1) f |= FlagCrouch;
+            else if (p.Stance == 2) f |= FlagProne;
             return f;
         }
+
+        /// <summary>Stance decoded from snapshot flags (0 stand / 1 crouch / 2 prone).</summary>
+        public static byte StanceFromFlags(byte flags) =>
+            (flags & FlagProne) != 0 ? (byte)2 : (flags & FlagCrouch) != 0 ? (byte)1 : (byte)0;
 
         private static void WriteGun(ByteWriter w, WeaponInstance g)
         {

@@ -19,6 +19,9 @@ namespace LastRing.Unity
         Score = 10,
         Pause = 11,
         Fpp = 12,
+        Crouch = 13,
+        Prone = 14,
+        Shoulder = 15,
     }
 
     /// <summary>Player-customisable touch layout (CODM/PUBGM style): every
@@ -33,7 +36,7 @@ namespace LastRing.Unity
     /// size and accept taps at another.</summary>
     public static class HudConfig
     {
-        public static int Count => 13;
+        public static int Count => 16;
 
         // Kept modest: below 60% a control gets fiddly to hit, above 180% it
         // swallows neighbouring buttons on a phone canvas.
@@ -84,23 +87,29 @@ namespace LastRing.Unity
             new Vector2( -74f,  148f),  // Score: from top-right
             new Vector2( -46f,   34f),  // Pause: from top-right
             new Vector2(-118f,   34f),  // TPP/FPP: from top-right
+            new Vector2(-575f, -300f),  // Crouch
+            new Vector2(-680f, -410f),  // Prone
+            new Vector2(-190f,   34f),  // Shoulder swap: from top-right
         };
 
         private static readonly float[] Rad =
         {
-            76f, 52f, 48f, 48f, 48f, 48f, 54f, 54f, 50f, 54f, 34f, 30f, 34f
+            76f, 52f, 48f, 48f, 48f, 48f, 54f, 54f, 50f, 54f, 34f, 30f, 34f,
+            42f, 42f, 32f
         };
 
         private static readonly string[] Label =
         {
             "FIRE", "JUMP", "RELOAD", "SWAP", "GRENADE", "MEDKIT",
-            "REVIVE", "ENTER", "ABILITY", "ADS", "K/D", "PAUSE", "VIEW"
+            "REVIVE", "ENTER", "ABILITY", "ADS", "K/D", "PAUSE", "VIEW",
+            "CROUCH", "PRONE", "SHOULDER"
         };
 
         /// <summary>Controls anchored to the TOP-right (GUI y grows down);
         /// every other control hangs off the bottom-right corner.</summary>
         private static bool TopAnchored(int i) =>
-            i == (int)HudCtrl.Score || i == (int)HudCtrl.Pause || i == (int)HudCtrl.Fpp;
+            i == (int)HudCtrl.Score || i == (int)HudCtrl.Pause || i == (int)HudCtrl.Fpp
+            || i == (int)HudCtrl.Shoulder;
 
         private static readonly Vector2[] _pos = new Vector2[Count];
         private static readonly bool[] _custom = new bool[Count];
